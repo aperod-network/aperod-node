@@ -12,9 +12,13 @@ import (
 // BlockHeader contains all metadata for a block, without the transactions.
 // The hash of the header uniquely identifies a block in the chain.
 type BlockHeader struct {
+	// Version is zero for all historical headers. Version 1 commits full
+	// transaction witnesses and requires a coordinated future activation.
+	Version     uint32        `json:",omitempty"`
+	WitnessRoot crypto.Hash32 `json:",omitzero"`
 	// Height is the block number (genesis = 0).
 	Height uint64
-	// PrevHash is the SHA3-256 hash of the previous block header.
+	// PrevHash is the SHA-256 hash of the previous block header.
 	PrevHash crypto.Hash32
 	// MerkleRoot is the Merkle root of all transactions in this block.
 	MerkleRoot crypto.Hash32
@@ -46,11 +50,11 @@ type Block struct {
 	Txs    []Transaction
 }
 
-// Hash computes the SHA3-256 hash of the block header (the canonical block ID).
+// Hash computes the SHA-256 hash of the block header (the canonical block ID).
 // OraclePrice is included so any tampering with the embedded price invalidates
 // the block hash and thus the validator's signature.
 func (h *BlockHeader) Hash() crypto.Hash32 {
-	return crypto.HashBytes(
+	legacy := crypto.HashBytes(
 		encodeUint64(h.Height),
 		h.PrevHash[:],
 		h.MerkleRoot[:],
@@ -60,6 +64,10 @@ func (h *BlockHeader) Hash() crypto.Hash32 {
 		encodeUint64(h.OraclePrice),
 		encodeUint64(h.BaseFee),
 	)
+	if h.Version == 0 {
+		return legacy
+	}
+	return crypto.HashBytes([]byte("aperod/block-header/v1"), encodeUint32(h.Version), legacy[:], h.WitnessRoot[:])
 }
 
 // Sign signs the block header with the given validator private key.
@@ -76,11 +84,8 @@ func (h *BlockHeader) Sign(priv crypto.ValidatorPrivKey) error {
 
 // VerifySignature checks that the header's Signature is valid for ValidatorPub.
 func (h *BlockHeader) VerifySignature(authority ...crypto.ValidatorPubKey) bool {
-	// Temporarily clear signature to recompute hash
 	sig := h.Signature
-	h.Signature = nil
 	hash := h.Hash()
-	h.Signature = sig
 	pub := h.ValidatorPub
 	if len(authority) == 1 {
 		pub = authority[0]
@@ -88,7 +93,8 @@ func (h *BlockHeader) VerifySignature(authority ...crypto.ValidatorPubKey) bool 
 	return pub.Verify(hash, sig)
 }
 
-// Hash returns the hash of the full block (= header hash, since txs are in MerkleRoot).
+// Hash returns the header hash. Transaction IDs are committed by MerkleRoot;
+// versioned headers additionally commit the full transaction witnesses.
 func (b *Block) Hash() crypto.Hash32 {
 	return b.Header.Hash()
 }
@@ -106,6 +112,9 @@ func (b *Block) IsGenesis() bool {
 // Validate performs structural validation of the block.
 // It does NOT check consensus rules (done in consensus.Engine).
 func (b *Block) Validate(authority ...crypto.ValidatorPubKey) error {
+	if err := b.validateWitness(); err != nil {
+		return err
+	}
 	if b.Header.Timestamp <= 0 {
 		return fmt.Errorf("block %d: invalid timestamp", b.Header.Height)
 	}
@@ -130,6 +139,9 @@ func (b *Block) Validate(authority ...crypto.ValidatorPubKey) error {
 // Size returns the approximate serialized size in bytes.
 func (b *Block) Size() int {
 	size := 32 + 32 + 32 + 8 + 4 + 32 + 64 // header fields
+	if b.Header.Version != 0 {
+		size += 4 + 32
+	}
 	for _, tx := range b.Txs {
 		size += tx.Size()
 	}

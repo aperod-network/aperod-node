@@ -1460,15 +1460,17 @@ func (s *Server) aprGetNodeInfo() (interface{}, error) {
 
 // BlockResponse is returned by block-fetching methods.
 type BlockResponse struct {
-	Hash         string `json:"hash"`
-	Height       uint64 `json:"height"`
-	PrevHash     string `json:"prev_hash"`
-	MerkleRoot   string `json:"merkle_root"`
-	Timestamp    string `json:"timestamp"`
-	Round        uint32 `json:"round"`
-	ValidatorPub string `json:"validator_pub"`
-	TxCount      int    `json:"tx_count"`
-	Size         int    `json:"size"`
+	HeaderVersion uint32 `json:"header_version"`
+	WitnessRoot   string `json:"witness_root,omitempty"`
+	Hash          string `json:"hash"`
+	Height        uint64 `json:"height"`
+	PrevHash      string `json:"prev_hash"`
+	MerkleRoot    string `json:"merkle_root"`
+	Timestamp     string `json:"timestamp"`
+	Round         uint32 `json:"round"`
+	ValidatorPub  string `json:"validator_pub"`
+	TxCount       int    `json:"tx_count"`
+	Size          int    `json:"size"`
 	// OraclePrice is the APRO/USD price embedded by the validator,
 	// expressed as USD-per-APRO × 10^9 (9-decimal fixed-point uint64).
 	// Zero means no price was embedded (pre-oracle or non-oracle block).
@@ -1504,16 +1506,20 @@ func blockToResponse(b *core.Block, avmGasBurnActivationHeight uint64) (BlockRes
 		}
 	}
 	response := BlockResponse{
-		Hash:         fmt.Sprintf("%x", h[:]),
-		Height:       b.Header.Height,
-		PrevHash:     fmt.Sprintf("%x", b.Header.PrevHash[:]),
-		MerkleRoot:   fmt.Sprintf("%x", b.Header.MerkleRoot[:]),
-		Timestamp:    time.Unix(0, b.Header.Timestamp).UTC().Format(time.RFC3339),
-		Round:        b.Header.Round,
-		ValidatorPub: b.Header.ValidatorPub.Hex(),
-		TxCount:      len(b.Txs),
-		Size:         b.Size(),
-		OraclePrice:  b.Header.OraclePrice,
+		HeaderVersion: b.Header.Version,
+		Hash:          fmt.Sprintf("%x", h[:]),
+		Height:        b.Header.Height,
+		PrevHash:      fmt.Sprintf("%x", b.Header.PrevHash[:]),
+		MerkleRoot:    fmt.Sprintf("%x", b.Header.MerkleRoot[:]),
+		Timestamp:     time.Unix(0, b.Header.Timestamp).UTC().Format(time.RFC3339),
+		Round:         b.Header.Round,
+		ValidatorPub:  b.Header.ValidatorPub.Hex(),
+		TxCount:       len(b.Txs),
+		Size:          b.Size(),
+		OraclePrice:   b.Header.OraclePrice,
+	}
+	if b.Header.Version != 0 {
+		response.WitnessRoot = fmt.Sprintf("%x", b.Header.WitnessRoot[:])
 	}
 	protocolBurned := new(big.Int)
 	intentionalBurned := new(big.Int)

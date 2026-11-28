@@ -108,6 +108,8 @@ type HeadersMsg struct {
 
 // SerializedHeader is a JSON-friendly block header.
 type SerializedHeader struct {
+	Version      uint32   `json:"version,omitempty"`
+	WitnessRoot  [32]byte `json:"witness_root,omitzero"`
 	Height       uint64   `json:"height"`
 	Hash         [32]byte `json:"hash"`
 	PrevHash     [32]byte `json:"prev_hash"`
