@@ -175,6 +175,9 @@ type Config struct {
 	// Zero disables it. The network must be pinned when it is enabled.
 	LPoDBeneficiaryActivationHeight uint64
 	LPoDBeneficiaryNetwork          string
+	// WitnessActivationHeight requires a signed full-witness commitment.
+	// Zero keeps legacy headers. Mainnet receives the compiled network boundary.
+	WitnessActivationHeight uint64
 	// FinalityVoteV2ActivationHeight is supplied by the network profile,
 	// never by an operator override. An explicit zero leaves v2 disabled.
 	FinalityVoteV2ActivationHeight uint64
@@ -786,6 +789,7 @@ func (e *Engine) SetTxVerifier(v *core.TxVerifier, utxos *core.UTXOSet) {
 	if v != nil {
 		v.SetSecurityHardeningActivationHeight(e.cfg.SecurityHardeningActivationHeight)
 		v.SetLPoDBeneficiaryActivationHeight(e.cfg.LPoDBeneficiaryActivationHeight, e.cfg.LPoDBeneficiaryNetwork)
+		v.SetWitnessActivationHeight(e.cfg.WitnessActivationHeight)
 		v.SetStakedCollateralRingExclusionActivationHeight(e.cfg.StakedCollateralRingExclusionActivationHeight)
 		dailyPositionHeight := e.cfg.LPoDDailyUpgradeHeight
 		if dailyPositionHeight == 0 ||
@@ -2384,6 +2388,10 @@ func (e *Engine) produceBlock(height, round uint64, parent *core.Block) (*core.B
 		txs = append([]core.Transaction{payout, core.LPoDCheckpointTx(c.Digest())}, txs...)
 		header.MerkleRoot = core.MerkleRoot(txs)
 	}
+	if e.cfg.WitnessActivationHeight != 0 && height >= e.cfg.WitnessActivationHeight {
+		header.Version = core.WitnessHeaderVersion
+		header.WitnessRoot = core.WitnessRootV1(txs)
+	}
 	if err := header.Sign(e.cfg.MyKey.PrivKey()); err != nil {
 		return nil, err
 	}
@@ -2402,6 +2410,9 @@ func (e *Engine) produceBlock(height, round uint64, parent *core.Block) (*core.B
 // must run before prepareAVMBlock, UTXO application, stake application, or
 // chain insertion.
 func (e *Engine) validateSelfProducedBlock(block *core.Block) error {
+	if err := block.ValidateWitnessActivation(e.cfg.WitnessActivationHeight); err != nil {
+		return err
+	}
 	if err := e.checkOraclePriceDeviation(block); err != nil {
 		return fmt.Errorf("oracle price check failed: %w", err)
 	}
@@ -2437,6 +2448,9 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 		return fmt.Errorf("consensus engine halted after persistent rollback failure")
 	}
 	// Basic structural validation
+	if err := block.ValidateWitnessActivation(e.cfg.WitnessActivationHeight); err != nil {
+		return err
+	}
 	if err := e.checkAuthorityParent(block.Header); err != nil {
 		return err
 	}

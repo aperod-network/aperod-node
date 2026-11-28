@@ -50,10 +50,19 @@ type Config struct {
 	APIEnabled                                    bool
 	StakedCollateralRingExclusionActivationHeight uint64
 	SecurityHardeningActivationHeight             uint64
+	WitnessActivationHeight                       uint64
 }
 
 // New creates a fully initialized (but not yet started) node.
 func New(cfg *Config, log *slog.Logger) (*Node, error) {
+	// Reject unsupported or unilateral schedules before opening any storage.
+	if cfg.WitnessActivationHeight > uint64(1<<63-1) {
+		return nil, fmt.Errorf("witness_activation_height exceeds the supported maximum")
+	}
+	if cfg.Network == string(config.Mainnet) && cfg.WitnessActivationHeight != config.MainnetWitnessActivationHeight {
+		return nil, fmt.Errorf("mainnet witness_activation_height must match the coordinated height %d",
+			config.MainnetWitnessActivationHeight)
+	}
 	// ── Storage ───────────────────────────────────────────────────────────────
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
@@ -194,6 +203,7 @@ func New(cfg *Config, log *slog.Logger) (*Node, error) {
 	engine := consensus.NewEngine(consensus.Config{
 		BlockTime:                         cfg.BlockTime,
 		SecurityHardeningActivationHeight: cfg.SecurityHardeningActivationHeight,
+		WitnessActivationHeight:           cfg.WitnessActivationHeight,
 		BFTThreshold:                      genesisCfg.BFTThreshold,
 		Validators:                        validators,
 		MyKey:                             myKey,

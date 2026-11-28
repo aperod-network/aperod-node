@@ -3808,6 +3808,8 @@ func (h *Host) handleGetHeaders(peer *Peer, msg GetHeadersMsg) error {
 		headers = make([]SerializedHeader, 0, len(coreHeaders))
 		for _, ch := range coreHeaders {
 			headers = append(headers, SerializedHeader{
+				Version:      ch.Version,
+				WitnessRoot:  ch.WitnessRoot,
 				Height:       ch.Height,
 				Hash:         ch.Hash(),
 				PrevHash:     ch.PrevHash,
@@ -4088,6 +4090,8 @@ func blockToMsg(b *core.Block) SerializedBlock {
 	hash := b.Hash()
 	return SerializedBlock{
 		Header: SerializedHeader{
+			Version:      h.Version,
+			WitnessRoot:  h.WitnessRoot,
 			Height:       h.Height,
 			Hash:         hash,
 			PrevHash:     h.PrevHash,
@@ -4107,6 +4111,8 @@ func msgToBlock(sb SerializedBlock) *core.Block {
 	pub := crypto.ValidatorPubKey(sb.Header.ValidatorPub)
 	return &core.Block{
 		Header: core.BlockHeader{
+			Version:      sb.Header.Version,
+			WitnessRoot:  sb.Header.WitnessRoot,
 			Height:       sb.Header.Height,
 			PrevHash:     sb.Header.PrevHash,
 			MerkleRoot:   sb.Header.MerkleRoot,

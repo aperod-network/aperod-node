@@ -2874,6 +2874,7 @@ func run() error {
 		RewardAuthorizationActivationHeight: cfg.Consensus.RewardAuthorizationActivationHeight,
 		SecurityHardeningActivationHeight:   cfg.Consensus.SecurityHardeningActivationHeight,
 		LPoDBeneficiaryActivationHeight:     cfg.LPoDBeneficiaryValidationHeight(),
+		WitnessActivationHeight:             cfg.WitnessValidationHeight(),
 		LPoDBeneficiaryNetwork:              string(cfg.Network),
 		FinalityVoteV2ActivationHeight:      cfg.FinalityVoteV2ActivationHeight(),
 		ExplicitFinalityVoteSchedule:        true,

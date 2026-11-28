@@ -101,11 +101,17 @@ type TxVerifier struct {
 	lpodDailyUpgradeHeight                        uint64
 	lpodBeneficiaryActivationHeight               uint64
 	lpodBeneficiaryNetwork                        string
+	witnessActivationHeight                       uint64
 }
 
 // NewTxVerifier creates a verifier backed by the given UTXO set.
 func NewTxVerifier(utxos *UTXOSet) *TxVerifier {
 	return &TxVerifier{utxos: utxos}
+}
+
+// SetWitnessActivationHeight configures the future block-witness boundary.
+func (v *TxVerifier) SetWitnessActivationHeight(height uint64) {
+	v.witnessActivationHeight = height
 }
 
 // SetVestingLock wires a VestingLock into the verifier so that VerifyTx
@@ -550,6 +556,9 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 func (v *TxVerifier) VerifyBlock(block *Block) error {
 	if block == nil {
 		return fmt.Errorf("tx verifier: nil block")
+	}
+	if err := block.ValidateWitnessActivation(v.witnessActivationHeight); err != nil {
+		return err
 	}
 	if v.securityHardeningActivationHeight > 0 &&
 		block.Header.Height >= v.securityHardeningActivationHeight {

@@ -122,6 +122,18 @@ const MainnetFinalityVoteV2ActivationHeight uint64 = 0
 // It must not reuse an already-passed general hardening height.
 const MainnetLPoDBeneficiaryActivationHeight uint64 = 0
 
+// MainnetWitnessActivationHeight is deliberately disabled pending independent
+// replay, client compatibility and an explicitly coordinated consensus release.
+const MainnetWitnessActivationHeight uint64 = 0
+
+// WitnessValidationHeight disallows unilateral Mainnet header-format changes.
+func (c *Config) WitnessValidationHeight() uint64 {
+	if c.Network == Mainnet {
+		return MainnetWitnessActivationHeight
+	}
+	return c.Consensus.WitnessActivationHeight
+}
+
 // LPoDBeneficiaryValidationHeight pins Mainnet to the compiled schedule, not
 // a local operator override. Test/development chains may exercise a candidate.
 func (c *Config) LPoDBeneficiaryValidationHeight() uint64 {
@@ -527,6 +539,9 @@ type ConsensusConfig struct {
 	// LPoDBeneficiaryActivationHeight adds strict wallet-key/network checks for
 	// new deposit/top-up actions, preserving legacy withdrawals and old replay.
 	LPoDBeneficiaryActivationHeight uint64 `yaml:"lpod_beneficiary_activation_height"`
+	// WitnessActivationHeight requires versioned full transaction commitments.
+	// Zero disables it; Mainnet is pinned to the compiled network schedule.
+	WitnessActivationHeight uint64 `yaml:"witness_activation_height"`
 	// RehearsalFinalityV2Height overrides only finality vote encoding for an
 	// isolated, non-signing rehearsal. Zero preserves the existing schedule.
 	RehearsalFinalityV2Height uint64 `yaml:"rehearsal_finality_v2_height"`
@@ -882,6 +897,14 @@ func (c *Config) Validate() error {
 	rewardActivation := c.Consensus.RewardAuthorizationActivationHeight
 	securityHardeningActivation := c.Consensus.SecurityHardeningActivationHeight
 	beneficiaryActivation := c.Consensus.LPoDBeneficiaryActivationHeight
+	witnessActivation := c.Consensus.WitnessActivationHeight
+	if witnessActivation > uint64(1<<63-1) {
+		return fmt.Errorf("witness_activation_height exceeds the supported maximum")
+	}
+	if c.Network == Mainnet && witnessActivation != MainnetWitnessActivationHeight {
+		return fmt.Errorf("mainnet witness_activation_height must match the coordinated height %d",
+			MainnetWitnessActivationHeight)
+	}
 	if beneficiaryActivation > uint64(1<<63-1) {
 		return fmt.Errorf("lpod_beneficiary_activation_height exceeds the supported maximum")
 	}
