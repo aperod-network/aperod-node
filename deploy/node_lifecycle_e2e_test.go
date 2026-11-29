@@ -21,7 +21,10 @@ func TestLifecycleGuestAuthenticatedPackageBootstrap(t *testing.T) {
 		}
 		for _, required := range []string{"https://archive.ubuntu.com/ubuntu",
 			"https://security.ubuntu.com/ubuntu", "Acquire::Retries=3",
-			"APT::Update::Error-Mode=any update"} {
+			"APT::Update::Error-Mode=any update", "Acquire::https::Timeout=15",
+			"https://azure.archive.ubuntu.com/ubuntu|https://azure.archive.ubuntu.com/ubuntu",
+			`case "$UBUNTU_ARCHIVE|$UBUNTU_SECURITY" in`,
+			`*) echo "Unreviewed Ubuntu mirror pair" >&2; exit 1`} {
 			if !strings.Contains(text, required) {
 				return false
 			}
@@ -46,6 +49,8 @@ func TestLifecycleGuestAuthenticatedPackageBootstrap(t *testing.T) {
 		"HTTP security archive": strings.ReplaceAll(text, "https://security.ubuntu.com/ubuntu",
 			"http://security.ubuntu.com/ubuntu"),
 		"partial indexes accepted": strings.ReplaceAll(text, "APT::Update::Error-Mode=any update", "update"),
+		"unreviewed mirror":        strings.ReplaceAll(text, "https://azure.archive.ubuntu.com/ubuntu", "https://unreviewed.invalid/ubuntu"),
+		"unbounded apt":            strings.ReplaceAll(text, "Acquire::https::Timeout=15", ""),
 		"authentication bypass":    text + "\nRUN apt-get --allow-unauthenticated install unsafe\n",
 	} {
 		if valid(changed) {
@@ -61,7 +66,7 @@ func TestLifecycleKeepsIsolatedNetworking(t *testing.T) {
 	}
 	text := string(raw)
 	probe := strings.Index(text, "curl --proto '=https'")
-	build := strings.Index(text, "docker build -t ")
+	build := strings.Index(text, "docker build --build-arg ")
 	start := strings.Index(text, "CONTAINER=\"$(docker run ")
 	end := strings.Index(text, "\nfor _ in")
 	if probe < 0 || build <= probe || start <= build || end <= start {
@@ -71,6 +76,82 @@ func TestLifecycleKeepsIsolatedNetworking(t *testing.T) {
 		if strings.Contains(text, hostNetwork) {
 			t.Fatal("host networking must not bypass build or runtime guest isolation")
 		}
+	}
+}
+
+func TestLifecycleMirrorFailover(t *testing.T) {
+	raw, err := os.ReadFile("test-node-service-lifecycle.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	start := strings.Index(text, "select_ubuntu_mirrors() {")
+	end := strings.Index(text, "# End mirror selection.")
+	if start < 0 || end <= start {
+		t.Fatal("missing testable mirror selector")
+	}
+	selector := text[start:end]
+	for _, tc := range []struct {
+		name, rejected, selected string
+		wantSuccess              bool
+	}{
+		{"public reachable", "none", "https://archive.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu", true},
+		{"archive unavailable", "public", "https://azure.archive.ubuntu.com/ubuntu|https://azure.archive.ubuntu.com/ubuntu", true},
+		{"security unavailable", "security", "https://azure.archive.ubuntu.com/ubuntu|https://azure.archive.ubuntu.com/ubuntu", true},
+		{"azure missing security suite", "azure-security", "", false},
+		{"all mirrors unavailable", "all", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := `#!/usr/bin/env bash
+set -euo pipefail
+url="${!#}"
+[[ "$*" == *"--proto =https --tlsv1.2 --fail"* ]]
+[[ "$*" == *"--connect-timeout 5 --max-time 10"* ]]
+printf '%s\n' "$url" >> "$MIRROR_CALLS"
+case "$REJECT" in
+  all) exit 28 ;;
+  public) [[ "$url" == https://azure.archive.ubuntu.com/* ]] ;;
+  security) [[ "$url" != https://security.ubuntu.com/* ]] ;;
+  azure-security)
+    [[ "$url" == https://azure.archive.ubuntu.com/* && "$url" != */noble-security/InRelease ]] ;;
+  none) exit 0 ;;
+  *) exit 99 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(stub), 0700); err != nil {
+				t.Fatal(err)
+			}
+			calls := filepath.Join(dir, "calls")
+			cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+selector+
+				"\nselect_ubuntu_mirrors\nprintf 'SELECTED=%s|%s\\n' \"$UBUNTU_ARCHIVE\" \"$UBUNTU_SECURITY\"")
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "REJECT="+tc.rejected, "MIRROR_CALLS="+calls)
+			output, runErr := cmd.CombinedOutput()
+			if (runErr == nil) != tc.wantSuccess {
+				t.Fatalf("success=%v, output=%s", runErr == nil, output)
+			}
+			if tc.wantSuccess && !strings.Contains(string(output), "SELECTED="+tc.selected+"\n") {
+				t.Fatalf("unexpected mirror pair: %s", output)
+			}
+			if !tc.wantSuccess && strings.Contains(string(output), "SELECTED=") {
+				t.Fatal("unreachable mirror was selected")
+			}
+			if tc.wantSuccess {
+				got, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries := strings.Fields(string(got))
+				if len(entries) < 4 {
+					t.Fatal("not all suites probed")
+				}
+				for i, suite := range []string{"noble", "noble-updates", "noble-backports", "noble-security"} {
+					if !strings.HasSuffix(entries[len(entries)-4+i], "/"+suite+"/InRelease") {
+						t.Fatalf("missing suite probe: %s", suite)
+					}
+				}
+			}
+		})
 	}
 }
 

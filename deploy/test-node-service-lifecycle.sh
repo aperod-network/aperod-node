@@ -31,15 +31,42 @@ cp "$DIR/fixtures/node-lifecycle/Dockerfile" "$JOB/Dockerfile"
   CGO_ENABLED=0 GOWORK=off GOFLAGS= GOENV=off GOAMD64=v1 \
     go build -o "$JOB/aperod-ring-index-maintenance" ./cmd/ring-index-maintenance
 )
-# Diagnose host mirror reachability separately from the build namespace.
 # Keep the default isolated build and runtime network namespaces.
-for mirror in archive.ubuntu.com security.ubuntu.com; do
-  printf 'Checking HTTPS mirror reachability: %s\n' "$mirror"
-  curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
-    --connect-timeout 10 --max-time 20 --output /dev/null \
-    "https://$mirror/ubuntu/dists/noble/InRelease"
-done
-docker build -t "$IMAGE" "$JOB"
+# GitHub's runner-images uses Azure's official Ubuntu mirror. Try that
+# reviewed alternative when the public archive is unreachable, not a random
+# mirror or a TLS/signature bypass. Probe every suite used by this guest.
+# Begin mirror selection (also exercised without a network in regression tests).
+select_ubuntu_mirrors() {
+  local pair suite base reachable
+  for pair in public azure; do
+    if [[ "$pair" == public ]]; then
+      UBUNTU_ARCHIVE=https://archive.ubuntu.com/ubuntu
+      UBUNTU_SECURITY=https://security.ubuntu.com/ubuntu
+    else
+      UBUNTU_ARCHIVE=https://azure.archive.ubuntu.com/ubuntu
+      UBUNTU_SECURITY=https://azure.archive.ubuntu.com/ubuntu
+    fi
+    reachable=true
+    for suite in noble noble-updates noble-backports noble-security; do
+      base="$UBUNTU_ARCHIVE"
+      [[ "$suite" != noble-security ]] || base="$UBUNTU_SECURITY"
+      printf 'Checking HTTPS mirror reachability: %s (%s)\n' "$base" "$suite"
+      if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+        --connect-timeout 5 --max-time 10 --output /dev/null \
+        "$base/dists/$suite/InRelease"; then
+        reachable=false
+        break
+      fi
+    done
+    if [[ "$reachable" == true ]]; then return 0; fi
+  done
+  echo "No reviewed HTTPS Ubuntu mirror serves all required suites" >&2
+  return 1
+}
+# End mirror selection.
+select_ubuntu_mirrors
+docker build --build-arg "UBUNTU_ARCHIVE=$UBUNTU_ARCHIVE" \
+  --build-arg "UBUNTU_SECURITY=$UBUNTU_SECURITY" -t "$IMAGE" "$JOB"
 CONTAINER="$(docker run -d --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock "$IMAGE")"
 for _ in $(seq 1 40); do
