@@ -21,6 +21,9 @@ func (r *ValidatorRegistry) TakeSnapshot() RegistrySnapshot {
 
 // RestoreFromSnapshot replaces the registry content with the provided snapshot.
 // Call SetUTXOSet separately after this to re-wire the UTXOSet pointer.
+// It takes an owned deep copy: callers may retain an immutable parent snapshot
+// or restore multiple independent branches from it. Callers must not mutate
+// the input concurrently with this copy.
 //
 // A nil Validators map (e.g. a snapshot written before registry snapshotting
 // was added) is treated as an empty registry rather than a nil map, preventing
@@ -28,10 +31,6 @@ func (r *ValidatorRegistry) TakeSnapshot() RegistrySnapshot {
 func (r *ValidatorRegistry) RestoreFromSnapshot(snap RegistrySnapshot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if snap.Validators != nil {
-		r.validators = snap.Validators
-	} else {
-		r.validators = make(map[string]*ValidatorEntry)
-	}
+r.validators = deepCopyValidators(snap.Validators)
 	r.dynamicMinNAPR = snap.DynamicMinNAPR
 }

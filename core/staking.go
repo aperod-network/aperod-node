@@ -1051,7 +1051,11 @@ func deepCopyValidators(src map[string]*ValidatorEntry) map[string]*ValidatorEnt
 	dst := make(map[string]*ValidatorEntry, len(src))
 	for k, v := range src {
 		clone := *v // copy value fields
-		if len(v.UnbondingQueue) > 0 {
+if v.PubKey != nil {
+clone.PubKey = make(crypto.ValidatorPubKey, len(v.PubKey))
+copy(clone.PubKey, v.PubKey)
+}
+if v.UnbondingQueue != nil {
 			clone.UnbondingQueue = make([]UnbondingEntry, len(v.UnbondingQueue))
 			copy(clone.UnbondingQueue, v.UnbondingQueue)
 		}
