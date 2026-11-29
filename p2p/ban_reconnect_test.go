@@ -35,6 +35,7 @@ package p2p_test
 import (
 	"context"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,89 +268,86 @@ func TestBanDial_ConcurrentBan_KnownPeer(t *testing.T) {
 // but exercises the bootnode re-dial path inside maintainLoop, which uses a
 // separate IsBanned check from the MinPeers/peerList path.
 func TestBanDial_ConcurrentBan_Bootnode(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer testutil.CleanupClose(t, ln)
-
-	var dialCount atomic.Int32
-	go func() {
-		for {
-			c, aErr := ln.Accept()
-			if aErr != nil {
+	for _, ban := range []bool{false, true} {
+		name := "allowed_control_connects"
+		if ban {
+			name = "ban_cancels_inflight_dial"
+		}
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer testutil.CleanupClose(t, ln)
+			accepted := make(chan struct{})
+			var acceptedOnce sync.Once
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					acceptedOnce.Do(func() { close(accepted) })
+					testutil.Close(t, conn)
+				}
+			}()
+			target := ln.Addr().String()
+			h := p2p.NewHost(p2p.Config{
+				ListenAddr: "127.0.0.1:0",
+				MaxPeers:   10,
+				NodeID:     "test-concurrent-ban-bootnode-" + name,
+				UserAgent:  "aperod/test",
+				Bootnodes:  []string{target},
+			}, &stubHandler{}, newTestLogger())
+			started, released, canceled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var startedOnce, canceledOnce sync.Once
+			// Install the gate before Start can launch its initial bootnode dial.
+			// Replacing the hook after a sleep races that dial's in-flight/backoff
+			// state and can leave maintainLoop with no second dial to observe.
+			p2p.SetDialFunc(h, func(ctx context.Context, network, addr string) (net.Conn, error) {
+				startedOnce.Do(func() { close(started) })
+				select {
+				case <-ctx.Done():
+					canceledOnce.Do(func() { close(canceled) })
+					return nil, ctx.Err()
+				case <-released:
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}
+			})
+			p2p.HostSetBootnodeResolved(h, target, []string{target})
+			if err := h.Start(); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			defer h.Stop()
+			p2p.HostTriggerMaintain(h)
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("bootnode dial did not reach the installed gate")
+			}
+			if !ban {
+				close(released)
+				select {
+				case <-accepted:
+				case <-time.After(2 * time.Second):
+					t.Fatal("matched allowed control never established a TCP connection")
+				}
 				return
 			}
-			dialCount.Add(1)
-			testutil.Close(t, c)
-		}
-	}()
-
-	targetAddr := ln.Addr().String()
-
-	h := p2p.NewHost(p2p.Config{
-		ListenAddr: "127.0.0.1:0",
-		MaxPeers:   10,
-		NodeID:     "test-concurrent-ban-bootnode",
-		UserAgent:  "aperod/test",
-		Bootnodes:  []string{targetAddr},
-	}, &stubHandler{}, newTestLogger())
-	if err := h.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
+			h.BanPeer(target, "concurrent bootnode ban test", 24*time.Hour)
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("BanPeer did not cancel the in-flight bootnode context")
+			}
+			close(released)
+			select {
+			case <-accepted:
+				t.Fatal("banned bootnode established a TCP connection")
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
 	}
-	defer h.Stop()
-
-	dialStarted := make(chan struct{})
-	var dialStartedOnce atomic.Bool
-
-	p2p.SetDialFunc(h, func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if dialStartedOnce.CompareAndSwap(false, true) {
-			close(dialStarted)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(5 * time.Second):
-			return nil, context.DeadlineExceeded
-		}
-	})
-
-	// Seed bootnodeSet so the bootnode path fires without DNS.
-	p2p.HostSetBootnodeResolved(h, targetAddr, []string{targetAddr})
-
-	// Let Start()'s initial dial attempt land (if any) before we reset.
-	time.Sleep(50 * time.Millisecond)
-	dialCount.Store(0)
-	dialStartedOnce.Store(false)
-	// Re-open dialStarted: use a new channel for the maintain-tick dial.
-	dialStarted2 := make(chan struct{})
-	p2p.SetDialFunc(h, func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if dialStartedOnce.CompareAndSwap(false, true) {
-			close(dialStarted2)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(5 * time.Second):
-			return nil, context.DeadlineExceeded
-		}
-	})
-
-	p2p.HostTriggerMaintain(h)
-
-	select {
-	case <-dialStarted2:
-	case <-time.After(2 * time.Second):
-		t.Fatal("bootnode dial goroutine did not start within 2 s")
-	}
-
-	h.BanPeer(targetAddr, "concurrent bootnode ban test", 24*time.Hour)
-	time.Sleep(100 * time.Millisecond)
-
-	if n := dialCount.Load(); n != 0 {
-		t.Errorf("listener received %d TCP connection(s) after BanPeer canceled the in-flight bootnode dial — dial-gate race not closed", n)
-	}
-	t.Logf("✓ concurrent ban canceled in-flight bootnode dial to %s before TCP connect (dialCount=%d)", targetAddr, dialCount.Load())
 }
 
 func TestBanReconnect_MaintainLoopSkipsBannedPeer(t *testing.T) {
