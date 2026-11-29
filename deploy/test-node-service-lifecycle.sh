@@ -32,13 +32,14 @@ cp "$DIR/fixtures/node-lifecycle/Dockerfile" "$JOB/Dockerfile"
     go build -o "$JOB/aperod-ring-index-maintenance" ./cmd/ring-index-maintenance
 )
 # Diagnose host mirror reachability separately from the build namespace.
-# Only the image's package-bootstrap build uses the disposable CI host network.
+# Keep the default isolated build and runtime network namespaces.
 for mirror in archive.ubuntu.com security.ubuntu.com; do
+  printf 'Checking HTTPS mirror reachability: %s\n' "$mirror"
   curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
     --connect-timeout 10 --max-time 20 --output /dev/null \
     "https://$mirror/ubuntu/dists/noble/InRelease"
 done
-docker build --network=host -t "$IMAGE" "$JOB"
+docker build -t "$IMAGE" "$JOB"
 CONTAINER="$(docker run -d --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock "$IMAGE")"
 for _ in $(seq 1 40); do
