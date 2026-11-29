@@ -31,7 +31,14 @@ cp "$DIR/fixtures/node-lifecycle/Dockerfile" "$JOB/Dockerfile"
   CGO_ENABLED=0 GOWORK=off GOFLAGS= GOENV=off GOAMD64=v1 \
     go build -o "$JOB/aperod-ring-index-maintenance" ./cmd/ring-index-maintenance
 )
-docker build -t "$IMAGE" "$JOB"
+# Diagnose host mirror reachability separately from the build namespace.
+# Only the image's package-bootstrap build uses the disposable CI host network.
+for mirror in archive.ubuntu.com security.ubuntu.com; do
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+    --connect-timeout 10 --max-time 20 --output /dev/null \
+    "https://$mirror/ubuntu/dists/noble/InRelease"
+done
+docker build --network=host -t "$IMAGE" "$JOB"
 CONTAINER="$(docker run -d --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock "$IMAGE")"
 for _ in $(seq 1 40); do

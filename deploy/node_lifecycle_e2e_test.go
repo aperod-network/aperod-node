@@ -54,6 +54,26 @@ func TestLifecycleGuestAuthenticatedPackageBootstrap(t *testing.T) {
 	}
 }
 
+func TestLifecycleHostNetworkingIsBuildOnly(t *testing.T) {
+	raw, err := os.ReadFile("test-node-service-lifecycle.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	probe := strings.Index(text, "curl --proto '=https'")
+	build := strings.Index(text, "docker build --network=host ")
+	start := strings.Index(text, "CONTAINER=\"$(docker run ")
+	end := strings.Index(text, "\nfor _ in")
+	if probe < 0 || build <= probe || start <= build || end <= start {
+		t.Fatal("expected bounded host HTTPS probe before build, then a separate runtime guest")
+	}
+	for _, hostNetwork := range []string{"--network=host", "--network host"} {
+		if strings.Contains(text[start:end], hostNetwork) {
+			t.Fatal("host networking must not be passed to the runtime service guest")
+		}
+	}
+}
+
 // These are host-service tests, not consensus or production rehearsals.
 // Opt-in requires actual complete coverage: unavailable Docker is a failure,
 // never a successful skipped subprocess.
