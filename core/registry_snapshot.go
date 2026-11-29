@@ -31,6 +31,6 @@ func (r *ValidatorRegistry) TakeSnapshot() RegistrySnapshot {
 func (r *ValidatorRegistry) RestoreFromSnapshot(snap RegistrySnapshot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-r.validators = deepCopyValidators(snap.Validators)
+	r.validators = deepCopyValidators(snap.Validators)
 	r.dynamicMinNAPR = snap.DynamicMinNAPR
 }
