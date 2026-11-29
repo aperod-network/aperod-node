@@ -71,6 +71,10 @@ type Config struct {
 	Registry *core.ValidatorRegistry
 	// MyKey is this node's validator key (nil if not a validator).
 	MyKey *crypto.LockedValidatorKey
+	// RequireDurableProposalSigning forbids ephemeral signing when Store is nil.
+	// The node executable always enables it. Store-backed engines always reserve
+	// before signing; legacy in-memory library fixtures can leave it false.
+	RequireDurableProposalSigning bool
 	// OnBlockProduced is an optional callback called after each block is added
 	// to the chain locally. Use it for source-specific notification such as
 	// gossip; canonical persistence belongs in OnCanonicalBlock.
@@ -923,6 +927,13 @@ func (e *Engine) rebroadcastRestoredLocalVote() {
 func (e *Engine) tick() error {
 	e.productionMu.Lock()
 	defer e.productionMu.Unlock()
+	// Never draft a different proposal after an error following reservation.
+	proposalReserved, canonicalCommitted := false, false
+	defer func() {
+		if proposalReserved && !canonicalCommitted {
+			e.halted.Store(true)
+		}
+	}()
 
 	if e.halted.Load() {
 		return fmt.Errorf("consensus engine halted after persistent rollback failure")
@@ -959,7 +970,7 @@ func (e *Engine) tick() error {
 	}
 
 	e.log.Info("producing block", "height", nextHeight, "round", nextRound)
-	block, err := e.produceBlock(nextHeight, uint64(nextRound), tip)
+	block, err := e.buildUnsignedBlock(nextHeight, uint64(nextRound), tip)
 	if err != nil {
 		return fmt.Errorf("produce block: %w", err)
 	}
@@ -1015,6 +1026,26 @@ func (e *Engine) tick() error {
 			}
 		}
 		return fmt.Errorf("self-produced block %d AVM execution failed: %w", block.Header.Height, err)
+	}
+
+	// All deterministic preflight and AVM execution have succeeded. Fsync the
+	// signing fence BEFORE using the private key, never after a signature escapes.
+	if e.cfg.Store != nil {
+		genesis := e.chain.Genesis()
+		if genesis == nil {
+			return fmt.Errorf("local proposal: canonical genesis missing")
+		}
+		if err := e.cfg.Store.ReserveLocalProposal(genesis.Hash(), block.Header, e.cfg.MyKey.Public()); err != nil {
+			e.halted.Store(true)
+			return fmt.Errorf("reserve local proposal: %w", err)
+		}
+	} else if e.cfg.RequireDurableProposalSigning {
+		e.halted.Store(true)
+		return fmt.Errorf("local proposal: durable signing store is required")
+	}
+	proposalReserved = true
+	if err := block.Header.Sign(e.cfg.MyKey.PrivKey()); err != nil {
+		return fmt.Errorf("sign validated local proposal: %w", err)
 	}
 
 	// Apply UTXO outputs BEFORE stake application and chain insertion.
@@ -1087,6 +1118,7 @@ func (e *Engine) tick() error {
 		persistErr := fmt.Errorf("persist canonical block %d: OnCanonicalBlock is required", block.Header.Height)
 		return e.failCanonicalPersistence(block, stakeRollback, persistErr)
 	}
+	canonicalCommitted = true
 	if ev := e.slashing.RecordAcceptedBlock(
 		block.Header.Height, block.Header.Round,
 		block.Header.ValidatorPub, block.Hash(), block.Header.Signature,
@@ -2066,7 +2098,7 @@ func (e *Engine) resolveAdminMintsPersistenceFailed(err error) {
 	}
 	e.mintMu.Unlock()
 }
-func (e *Engine) produceBlock(height, round uint64, parent *core.Block) (*core.Block, error) {
+func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*core.Block, error) {
 	if round > math.MaxUint32 {
 		return nil, fmt.Errorf("block round exceeds uint32 wire range")
 	}
@@ -2391,9 +2423,6 @@ func (e *Engine) produceBlock(height, round uint64, parent *core.Block) (*core.B
 	if e.cfg.WitnessActivationHeight != 0 && height >= e.cfg.WitnessActivationHeight {
 		header.Version = core.WitnessHeaderVersion
 		header.WitnessRoot = core.WitnessRootV1(txs)
-	}
-	if err := header.Sign(e.cfg.MyKey.PrivKey()); err != nil {
-		return nil, err
 	}
 	if oraclePrice > 0 {
 		e.log.Info("embedded oracle price in block",

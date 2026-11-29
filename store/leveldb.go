@@ -39,6 +39,7 @@ type DB struct {
 	db          *leveldb.DB
 	path        string
 	canonicalMu sync.Mutex
+	proposalMu  sync.Mutex // serializes read/check/fsync of local signing reservations
 	ringMu      sync.Mutex // serializes canonical rm/ and dense sampling-index writes
 }
 
