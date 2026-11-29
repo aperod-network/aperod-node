@@ -2854,6 +2854,7 @@ func run() error {
 		Validators:                          validators,
 		Registry:                            registry,
 		MyKey:                               consensusMyKey,
+		RequireDurableProposalSigning:       true,
 		RewardAddress:                       cfg.Consensus.RewardAddress,
 		StopProducingAtHeight:               cfg.Consensus.StopProducingAtHeight,
 		BlockRewardNAPR:                     cfg.Consensus.BlockRewardNAPR,
