@@ -4,8 +4,55 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestLifecycleGuestAuthenticatedPackageBootstrap(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("fixtures", "node-lifecycle", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := func(text string) bool {
+		bundle := strings.Index(text, "COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt ")
+		apt := strings.Index(text, "apt-get ")
+		if bundle < 0 || apt <= bundle {
+			return false
+		}
+		for _, required := range []string{"https://archive.ubuntu.com/ubuntu",
+			"https://security.ubuntu.com/ubuntu", "Acquire::Retries=3",
+			"APT::Update::Error-Mode=any update"} {
+			if !strings.Contains(text, required) {
+				return false
+			}
+		}
+		for _, forbidden := range []string{"--allow-unauthenticated", "[trusted=yes]",
+			"Verify-Peer=false", "Verify-Host=false", "AllowUnauthenticated=true"} {
+			if strings.Contains(text, forbidden) {
+				return false
+			}
+		}
+		return true
+	}
+	text := string(raw)
+	if !valid(text) {
+		t.Fatal("guest package bootstrap must use authenticated HTTPS and fail closed")
+	}
+	for name, changed := range map[string]string{
+		"missing trust bootstrap": strings.ReplaceAll(text,
+			"COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt ", "COPY /missing-ca "),
+		"HTTP archive": strings.ReplaceAll(text, "https://archive.ubuntu.com/ubuntu",
+			"http://archive.ubuntu.com/ubuntu"),
+		"HTTP security archive": strings.ReplaceAll(text, "https://security.ubuntu.com/ubuntu",
+			"http://security.ubuntu.com/ubuntu"),
+		"partial indexes accepted": strings.ReplaceAll(text, "APT::Update::Error-Mode=any update", "update"),
+		"authentication bypass":    text + "\nRUN apt-get --allow-unauthenticated install unsafe\n",
+	} {
+		if valid(changed) {
+			t.Fatalf("negative control accepted: %s", name)
+		}
+	}
+}
 
 // These are host-service tests, not consensus or production rehearsals.
 // Opt-in requires actual complete coverage: unavailable Docker is a failure,

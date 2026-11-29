@@ -1,7 +1,15 @@
 FROM golang:1.25.13-bookworm AS toolchain
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Bootstrap HTTPS with the CA bundle from the already trusted toolchain image.
+# Ubuntu archive signatures remain verified with Ubuntu's own archive keyring.
+COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i \
+    -e 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
+    -e 's|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' \
+    /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     systemd systemd-sysv dbus git make binutils gcc libc6-dev \
     python3 python3-yaml curl jq sudo xxd ca-certificates procps util-linux \
     && rm -rf /var/lib/apt/lists/*
