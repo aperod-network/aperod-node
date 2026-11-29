@@ -122,9 +122,26 @@ const MainnetFinalityVoteV2ActivationHeight uint64 = 0
 // It must not reuse an already-passed general hardening height.
 const MainnetLPoDBeneficiaryActivationHeight uint64 = 0
 
-// MainnetWitnessActivationHeight is deliberately disabled pending independent
-// replay, client compatibility and an explicitly coordinated consensus release.
-const MainnetWitnessActivationHeight uint64 = 0
+// MainnetWitnessActivationHeight is the coordinated version-one header boundary.
+// Changing it requires another coordinated release, never an operator override.
+const MainnetWitnessActivationHeight uint64 = 4_220_000
+
+// ResolveWitnessActivationHeight validates a requested schedule and resolves
+// Mainnet's omitted/zero setting to the compiled consensus boundary. Zero
+// cannot disable this rule on Mainnet; it still disables it on development chains.
+func ResolveWitnessActivationHeight(network Network, requested uint64) (uint64, error) {
+	if requested > uint64(1<<63-1) {
+		return 0, fmt.Errorf("witness_activation_height exceeds the supported maximum")
+	}
+	if network == Mainnet {
+		if requested != 0 && requested != MainnetWitnessActivationHeight {
+			return 0, fmt.Errorf("mainnet witness_activation_height must match the coordinated height %d",
+				MainnetWitnessActivationHeight)
+		}
+		return MainnetWitnessActivationHeight, nil
+	}
+	return requested, nil
+}
 
 // WitnessValidationHeight disallows unilateral Mainnet header-format changes.
 func (c *Config) WitnessValidationHeight() uint64 {
@@ -540,7 +557,8 @@ type ConsensusConfig struct {
 	// new deposit/top-up actions, preserving legacy withdrawals and old replay.
 	LPoDBeneficiaryActivationHeight uint64 `yaml:"lpod_beneficiary_activation_height"`
 	// WitnessActivationHeight requires versioned full transaction commitments.
-	// Zero disables it; Mainnet is pinned to the compiled network schedule.
+	// On Mainnet, omitted/zero means the compiled network schedule, not disabled.
+	// Zero disables it only on development networks.
 	WitnessActivationHeight uint64 `yaml:"witness_activation_height"`
 	// RehearsalFinalityV2Height overrides only finality vote encoding for an
 	// isolated, non-signing rehearsal. Zero preserves the existing schedule.
@@ -897,13 +915,8 @@ func (c *Config) Validate() error {
 	rewardActivation := c.Consensus.RewardAuthorizationActivationHeight
 	securityHardeningActivation := c.Consensus.SecurityHardeningActivationHeight
 	beneficiaryActivation := c.Consensus.LPoDBeneficiaryActivationHeight
-	witnessActivation := c.Consensus.WitnessActivationHeight
-	if witnessActivation > uint64(1<<63-1) {
-		return fmt.Errorf("witness_activation_height exceeds the supported maximum")
-	}
-	if c.Network == Mainnet && witnessActivation != MainnetWitnessActivationHeight {
-		return fmt.Errorf("mainnet witness_activation_height must match the coordinated height %d",
-			MainnetWitnessActivationHeight)
+	if _, err := ResolveWitnessActivationHeight(c.Network, c.Consensus.WitnessActivationHeight); err != nil {
+		return err
 	}
 	if beneficiaryActivation > uint64(1<<63-1) {
 		return fmt.Errorf("lpod_beneficiary_activation_height exceeds the supported maximum")
