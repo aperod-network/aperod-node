@@ -210,7 +210,14 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 				return fmt.Errorf("lpod: consensus beneficiary rejected: %w", err)
 			}
 		}
-		if v.utxos == nil || v.utxos.IsSpent(tx.Inputs[0].KeyImage) {
+		if v.utxos == nil {
+			return fmt.Errorf("lpod: source key image unavailable or spent")
+		}
+		spent, err := v.utxos.HasSpentKeyImage(tx.Inputs[0].KeyImage)
+		if err != nil {
+			return fmt.Errorf("lpod: read source key image: %w", err)
+		}
+		if spent {
 			return fmt.Errorf("lpod: source key image unavailable or spent")
 		}
 		u := v.utxos.Get(a.SourceTx, a.SourceIndex)
@@ -258,7 +265,11 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 	// 3. No already-spent key images
 	if v.utxos != nil {
 		for i, inp := range tx.Inputs {
-			if v.utxos.IsSpent(inp.KeyImage) {
+			spent, err := v.utxos.lookupSpentKeyImage(inp.KeyImage)
+			if err != nil {
+				return fmt.Errorf("tx %x: read key image at input %d: %w", txHashPrefix[:8], i, err)
+			}
+			if spent {
 				kiPrefix := inp.KeyImage
 				return fmt.Errorf("tx %x: double-spend at input %d (key image %x already spent)",
 					txHashPrefix[:8], i, kiPrefix[:8])

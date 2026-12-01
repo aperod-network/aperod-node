@@ -84,23 +84,30 @@ func kiLess(a, b crypto.KeyImage) bool {
 //     served from OS page cache — sub-millisecond on a warm node.
 //   - sorted slice (tests, kiDB==nil): binary search, O(log n) in RAM.
 //
-// Returns false on kiDB error to preserve liveness; deeper LevelDB faults
-// are caught by other block-validation paths.
+// This legacy boolean helper discards storage errors. It must not authorize
+// transaction acceptance; consensus callers use lookup and propagate errors.
 func (c *compactKeyImageSet) contains(ki crypto.KeyImage) bool {
+	spent, _ := c.lookup(ki)
+	return spent
+}
+
+// lookup preserves storage errors for consensus callers. Unlike contains,
+// it must not interpret an unavailable persistent index as an unspent image.
+// The caller holds the owning UTXOSet lock.
+func (c *compactKeyImageSet) lookup(ki crypto.KeyImage) (bool, error) {
 	if c.recent != nil {
 		if _, ok := c.recent[ki]; ok {
-			return true
+			return true, nil
 		}
 	}
 	if c.kiDB != nil {
-		spent, _ := c.kiDB.IsKeyImageSpent(ki)
-		return spent
+		return c.kiDB.IsKeyImageSpent(ki)
 	}
 	// Fallback for nil kiDB (unit tests): binary search on sorted slice.
 	idx := sort.Search(len(c.sorted), func(i int) bool {
 		return !kiLess(c.sorted[i], ki)
 	})
-	return idx < len(c.sorted) && c.sorted[idx] == ki
+	return idx < len(c.sorted) && c.sorted[idx] == ki, nil
 }
 
 // insert records ki as spent.  New entries go into the 'recent' map (O(1))
@@ -496,16 +503,26 @@ func (s *UTXOSet) MarkSpent(ki crypto.KeyImage) {
 // IsSpent returns true if the Key Image has already been used.
 // Normalises to the canonical representative before lookup so that any
 // torsion variant of a spent key image is correctly detected as spent.
+// This legacy boolean API cannot report unavailable storage. Consensus and
+// monetary authorization must use an error-returning lookup instead.
 func (s *UTXOSet) IsSpent(ki crypto.KeyImage) bool {
+	spent, _ := s.lookupSpentKeyImage(ki)
+	return spent
+}
+
+// lookupSpentKeyImage preserves the legacy normalization/fallback and check
+// ordering while exposing storage failures. Malformed-point rejection still
+// belongs to the cryptographic validator; a failed disk read is never unspent.
+func (s *UTXOSet) lookupSpentKeyImage(ki crypto.KeyImage) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	canonical, err := crypto.CanonicalKeyImage(ki)
 	if err != nil {
 		// Mirror the MarkSpent fallback: look up the raw key image so that
 		// test-injected (non-canonical) images are still detected as spent.
-		return s.keyImages.contains(ki)
+		return s.keyImages.lookup(ki)
 	}
-	return s.keyImages.contains(canonical)
+	return s.keyImages.lookup(canonical)
 }
 
 // HasSpentKeyImage returns whether a canonical key image is spent and
@@ -518,13 +535,7 @@ func (s *UTXOSet) HasSpentKeyImage(ki crypto.KeyImage) (bool, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.keyImages.contains(canonical) {
-		return true, nil
-	}
-	if s.keyImages.kiDB != nil {
-		return s.keyImages.kiDB.IsKeyImageSpent(canonical)
-	}
-	return false, nil
+	return s.keyImages.lookup(canonical)
 }
 
 // ClearPhantomSpent removes a key image from the persistent spent set after an
@@ -590,7 +601,12 @@ func (s *UTXOSet) ApplyBlock(block *Block) error {
 				return fmt.Errorf("block %d tx[%d]: invalid stake key image: %w",
 					block.Header.Height, txIdx, err)
 			}
-			if s.keyImages.contains(canonical) {
+			spent, lookupErr := s.keyImages.lookup(canonical)
+			if lookupErr != nil {
+				return fmt.Errorf("block %d tx[%d]: read stake key image: %w",
+					block.Header.Height, txIdx, lookupErr)
+			}
+			if spent {
 				return fmt.Errorf("stake key image %x is already spent at block %d",
 					keyImage[:8], block.Header.Height)
 			}
@@ -614,7 +630,12 @@ func (s *UTXOSet) ApplyBlock(block *Block) error {
 				return fmt.Errorf("block %d tx[%d]: invalid key image: %w",
 					block.Header.Height, txIdx, cerr)
 			}
-			if s.keyImages.contains(canonical) {
+			spent, lookupErr := s.keyImages.lookup(canonical)
+			if lookupErr != nil {
+				return fmt.Errorf("block %d tx[%d] input[%d]: read key image: %w",
+					block.Header.Height, txIdx, inputIdx, lookupErr)
+			}
+			if spent {
 				return fmt.Errorf("double-spend detected: key image %x in block %d (historical)",
 					inp.KeyImage[:8], block.Header.Height)
 			}
