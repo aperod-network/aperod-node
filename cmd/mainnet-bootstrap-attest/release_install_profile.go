@@ -19,6 +19,7 @@ import (
 // or start signing before the operator's own collateral is admitted.
 func checkValidatorInstallProfile(root, expectedAPI string) error {
 	cli := filepath.Join(root, "bin", "aperod")
+	// #nosec G703 -- Fixed CLI member of the operator-selected payload; caller verifies the complete signed tree first.
 	info, err := os.Lstat(cli)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return errors.New("validator installation requires a regular nonempty bin/aperod CLI")
@@ -53,9 +54,9 @@ func checkValidatorInstallProfile(root, expectedAPI string) error {
 			Listen  string `yaml:"listen_addr"`
 			Key     string `yaml:"key"`
 		} `yaml:"api"`
-P2P struct {
-IdentityKey string `yaml:"identity_key"`
-} `yaml:"p2p"`
+		P2P struct {
+			IdentityKey string `yaml:"identity_key"`
+		} `yaml:"p2p"`
 	}
 	if err := yaml.Unmarshal(raw, &profile); err != nil {
 		return errors.New("invalid validator installation YAML")
@@ -67,8 +68,8 @@ IdentityKey string `yaml:"identity_key"`
 		return errors.New("validator installation must explicitly start with consensus.non_validator: true")
 	}
 	if profile.Consensus.ValidatorKey != "" || profile.Consensus.ViewKey != "" ||
-profile.Consensus.Reward != "" || profile.API.Key != "" || profile.P2P.IdentityKey != "" {
-return errors.New("public installation profile must not copy a validator key path, view key, reward destination, API key or P2P identity key path")
+		profile.Consensus.Reward != "" || profile.API.Key != "" || profile.P2P.IdentityKey != "" {
+		return errors.New("public installation profile must not copy a validator key path, view key, reward destination, API key or P2P identity key path")
 	}
 	if profile.API.Enabled == nil || !*profile.API.Enabled {
 		return errors.New("validator installation requires an explicitly enabled local API")

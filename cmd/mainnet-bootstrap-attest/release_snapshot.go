@@ -24,6 +24,7 @@ func boundedSnapshotSHA256(path string, limit int64) (string, error) {
 	if limit < 1 || limit > maxNativeSnapshotBytes {
 		return "", errors.New("release: invalid startup snapshot size limit")
 	}
+	// #nosec G703 -- Snapshot member of the operator-selected, signature-verified immutable payload; no remote path is accepted.
 	before, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("inspect startup snapshot: %w", err)
@@ -54,6 +55,7 @@ func boundedSnapshotSHA256(path string, limit int64) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stat hashed startup snapshot: %w", err)
 	}
+	// #nosec G703 -- Recheck the same approved snapshot path after bounded hashing; reject replacement and symbolic links.
 	current, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("reinspect startup snapshot: %w", err)

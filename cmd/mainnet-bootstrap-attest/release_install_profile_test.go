@@ -48,22 +48,22 @@ func TestValidatorInstallProfileAllowsExplicitObserver(t *testing.T) {
 
 func TestValidatorInstallProfileRejectsUnsafePublicProfile(t *testing.T) {
 	cases := map[string]string{
-		"other network":    strings.ReplaceAll(safeValidatorInstallProfile, "network: mainnet", "network: testnet"),
-		"external state":   strings.ReplaceAll(safeValidatorInstallProfile, "state/mainnet", "/var/lib/existing-chain"),
-		"implicit signing": strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true\n", ""),
-		"signing":          strings.ReplaceAll(safeValidatorInstallProfile, "non_validator: true", "non_validator: false"),
-		"copied key path":  strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  validator_key: /run/existing-producer/key"),
-		"copied view key":  strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  view_key: unexpected"),
-		"copied reward":    strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  reward_address: unexpected"),
-		"copied API key":   safeValidatorInstallProfile + "  key: unexpected\n",
-"copied P2P identity": safeValidatorInstallProfile + "p2p:\n  identity_key: /run/existing-node/p2p.key\n",
-		"disabled API":     strings.ReplaceAll(safeValidatorInstallProfile, "enabled: true", "enabled: false"),
-		"implicit API":     strings.ReplaceAll(safeValidatorInstallProfile, "  enabled: true\n", ""),
-		"public bind":      strings.ReplaceAll(safeValidatorInstallProfile, "127.0.0.1:8545", "0.0.0.0:8545"),
-		"hostname":         strings.ReplaceAll(safeValidatorInstallProfile, "127.0.0.1:8545", "localhost:8545"),
-		"zero port":        strings.ReplaceAll(safeValidatorInstallProfile, ":8545", ":0"),
-		"overflow port":    strings.ReplaceAll(safeValidatorInstallProfile, ":8545", ":65536"),
-		"duplicate mode":   strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  non_validator: false"),
+		"other network":       strings.ReplaceAll(safeValidatorInstallProfile, "network: mainnet", "network: testnet"),
+		"external state":      strings.ReplaceAll(safeValidatorInstallProfile, "state/mainnet", "/var/lib/existing-chain"),
+		"implicit signing":    strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true\n", ""),
+		"signing":             strings.ReplaceAll(safeValidatorInstallProfile, "non_validator: true", "non_validator: false"),
+		"copied key path":     strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  validator_key: /run/existing-producer/key"),
+		"copied view key":     strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  view_key: unexpected"),
+		"copied reward":       strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  reward_address: unexpected"),
+		"copied API key":      safeValidatorInstallProfile + "  key: unexpected\n",
+		"copied P2P identity": safeValidatorInstallProfile + "p2p:\n  identity_key: /run/existing-node/p2p.key\n",
+		"disabled API":        strings.ReplaceAll(safeValidatorInstallProfile, "enabled: true", "enabled: false"),
+		"implicit API":        strings.ReplaceAll(safeValidatorInstallProfile, "  enabled: true\n", ""),
+		"public bind":         strings.ReplaceAll(safeValidatorInstallProfile, "127.0.0.1:8545", "0.0.0.0:8545"),
+		"hostname":            strings.ReplaceAll(safeValidatorInstallProfile, "127.0.0.1:8545", "localhost:8545"),
+		"zero port":           strings.ReplaceAll(safeValidatorInstallProfile, ":8545", ":0"),
+		"overflow port":       strings.ReplaceAll(safeValidatorInstallProfile, ":8545", ":65536"),
+		"duplicate mode":      strings.ReplaceAll(safeValidatorInstallProfile, "  non_validator: true", "  non_validator: true\n  non_validator: false"),
 	}
 	for name, profile := range cases {
 		t.Run(name, func(t *testing.T) {

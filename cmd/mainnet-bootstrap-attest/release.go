@@ -172,7 +172,7 @@ func checkReleaseStartupSnapshot(root string) error {
 		if len(raw) > 128 || len(want) != 64 {
 			return errors.New("release: invalid native startup snapshot SHA-256 sidecar")
 		}
-digest, err := startupSnapshotSHA256(strings.TrimSuffix(sidecar, ".sha256"))
+		digest, err := startupSnapshotSHA256(strings.TrimSuffix(sidecar, ".sha256"))
 		if err != nil {
 			return err
 		}
