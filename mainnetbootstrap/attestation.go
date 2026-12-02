@@ -38,7 +38,7 @@ const (
 	CanonicalMainnetGenesisIndexHashHex  = "da452e4c9d3bd8a21d73289c88a3583960eb774d0fa312206b72020b5dc54de1"
 	// BootstrapSignerPublicKeyHex is the dedicated off-chain 1-of-1 operator key.
 	// It must never be used as a validator block-signing key.
-	BootstrapSignerPublicKeyHex = "b4c0efdb8b08110d933461c61a24892a9eeb1eb810bd2c3e1d31012f448b50df"
+	BootstrapSignerPublicKeyHex = "fd074a1db2ee9264df6dc159e1062cafdfb2994af7988b6ff560a60d60b20f6c"
 	// HistoricalBootstrapSignerPublicKeyHex verifies only previously published
 	// statements. It is not trusted for new bootstrap or release signatures.
 	HistoricalBootstrapSignerPublicKeyHex = "8bf6b47c87e075007527993d3ea1c8f45424c1f382cb43eab8ab7f5c19cb650f"
@@ -100,8 +100,12 @@ type signer interface {
 	Sign(chaincrypto.Hash32) ([]byte, error)
 }
 
-// Validate checks the statement against the pinned Mainnet authority and schema.
+// Validate checks the schema and current authority, or the exact retained
+// startup statement. It does not authenticate a signature; use Verify for that.
 func (s Statement) Validate() error {
+	if s.BootstrapSignerPublicKeyHex == retainedBootstrapOperator {
+		return s.validateRetainedStartupStatement()
+	}
 	return s.validateWithAuthority(BootstrapSignerPublicKeyHex)
 }
 
@@ -229,8 +233,16 @@ func signStatementWithAuthority(statement Statement, key signer, authority strin
 	}, nil
 }
 
-// Verify checks the statement and signature against the pinned operator key.
+// Verify authenticates new statements against the current operator. The exact
+// retained startup statement remains readable, without granting its former
+// signer authority over any other statement or any release.
 func (signed SignedStatement) Verify() error {
+	if signed.Statement.BootstrapSignerPublicKeyHex == retainedBootstrapOperator {
+		if err := signed.Statement.validateRetainedStartupStatement(); err != nil {
+			return err
+		}
+		return signed.verifyWithAuthority(retainedBootstrapOperator)
+	}
 	return signed.verifyWithAuthority(BootstrapSignerPublicKeyHex)
 }
 
