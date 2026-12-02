@@ -28,6 +28,8 @@ func runRelease(command string, args []string) error {
 	var input *string
 	var authorityDigest *string
 	var avmHeight *uint64
+	var validatorInstall *bool
+	var installAPI *string
 	if command == "release-sign" {
 		input = flags.String("key", "", "protected operator key kept outside the payload")
 	} else {
@@ -36,6 +38,8 @@ func runRelease(command string, args []string) error {
 	if command == "release-preflight" {
 		authorityDigest = flags.String("authority-fork-sha256", "", "independently approved authority fork digest")
 		avmHeight = flags.Uint64("avm-activation-height", 0, "approved AVM activation height")
+		validatorInstall = flags.Bool("validator-install-profile", false, "require safe initial non-signing validator installation profile, not admission or reward readiness")
+		installAPI = flags.String("validator-install-api-listen", "127.0.0.1:8545", "independently expected literal-loopback endpoint for the installation profile")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -45,6 +49,17 @@ func runRelease(command string, args []string) error {
 	}
 	if command == "release-preflight" && (*authorityDigest == "" || *avmHeight == 0) {
 		return errors.New("release-preflight requires --authority-fork-sha256 and --avm-activation-height")
+	}
+	if command == "release-preflight" && !*validatorInstall {
+		unusedInstallPin := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "validator-install-api-listen" {
+				unusedInstallPin = true
+			}
+		})
+		if unusedInstallPin {
+			return errors.New("--validator-install-api-listen requires --validator-install-profile")
+		}
 	}
 	if err := requireOutsidePayload(*root, *input); err != nil {
 		return err
@@ -107,6 +122,11 @@ func runRelease(command string, args []string) error {
 		return err
 	}
 	if command == "release-preflight" {
+		if *validatorInstall {
+			if err := checkValidatorInstallProfile(*root, *installAPI); err != nil {
+				return err
+			}
+		}
 		if err := checkReleaseWitnessProfile(*root, *authorityDigest, *avmHeight); err != nil {
 			return err
 		}
@@ -152,7 +172,7 @@ func checkReleaseStartupSnapshot(root string) error {
 		if len(raw) > 128 || len(want) != 64 {
 			return errors.New("release: invalid native startup snapshot SHA-256 sidecar")
 		}
-		digest, err := mainnetbootstrap.FileSHA256(strings.TrimSuffix(sidecar, ".sha256"))
+		digest, err := startupSnapshotSHA256(strings.TrimSuffix(sidecar, ".sha256"))
 		if err != nil {
 			return err
 		}
