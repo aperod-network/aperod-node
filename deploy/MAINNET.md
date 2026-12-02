@@ -5,6 +5,29 @@ completed on the new OVH server. It is not yet a public install
 recipe: a signed chain anchor does not prove a compatible node release, peer
 access, or validator admission.
 
+## Operator trust transition candidate
+
+The source candidate pins the dedicated off-chain operator public key
+`fd074a1db2ee9264df6dc159e1062cafdfb2994af7988b6ff560a60d60b20f6c`
+for newly signed bootstrap statements and installable releases. This source
+change is not evidence that a compatible release has been published or installed.
+It does not change the validator signing key, committee, stake, or reward rules.
+
+Existing startup compatibility is limited to the exact retained statement at
+height `4,105,317`, authenticated by its original operator
+`b4c0efdb8b08110d933461c61a24892a9eeb1eb810bd2c3e1d31012f448b50df`.
+The SHA-256 of its canonical Go `json.Marshal(Statement)` encoding is
+`876f3d349cc6c302cc1d35118e6d6d8b6983591f4b227aed03b9f76cfc5efb84`.
+Its original signature remains mandatory. The former signer cannot authorize
+another checkpoint, changed migration/registry/anchor fields, or a new release.
+The earlier historical evidence-verification role remains separate.
+
+Existing AVM checkpoint trust is configured independently; do not replace that
+configuration merely because the bootstrap release signer changed. A new bundle
+must carry and verify its own matching AVM checkpoint. Native startup, clean
+installation, synchronization, peer admission, registration, and actual rewards
+must be verified separately before describing onboarding as complete.
+
 ## Current OVH recovery and build (checked 2026-11-26 14:48 UTC)
 
 The existing Mainnet producer on OVH and the relay now extend the same restored
