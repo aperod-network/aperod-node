@@ -9,8 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/aperod/aperod/internal/checkedio"
 	"gopkg.in/yaml.v3"
+
+	"github.com/aperod/aperod/internal/checkedio"
 )
 
 // checkValidatorInstallProfile is an additional stage-one installation policy,
