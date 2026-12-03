@@ -2695,17 +2695,10 @@ func (s *Server) restUTXOSnapshot(w http.ResponseWriter, r *http.Request) {
 		"snapshot_id": lease.entry.id, "checkpoint_height": lease.entry.height,
 		"checkpoint_hash": fmt.Sprintf("%x", lease.entry.hash[:]),
 	}
-	binding, version, found := s.amountBindingForOutput(txHash, outIndex, utxo.BlockHeight)
-	if found {
-		resp["tx_version"] = uint8(version)
-		required := version == core.TxVersionAmountBinding || version == core.TxVersionAVMAmountBinding
-		if required && binding == nil {
-			writeWalletSnapshotError(w, http.StatusServiceUnavailable, "SNAPSHOT_QUERY_FAILED", "amount-binding proof unavailable")
-			return
-		}
-		if binding != nil {
-			resp["amount_binding"] = binding
-		}
+	metadataReader := walletOutputMetadataReader{read: lease.entry.read}
+	if err := metadataReader.attach(resp, utxo); err != nil {
+		writeWalletSnapshotError(w, http.StatusServiceUnavailable, "SNAPSHOT_QUERY_FAILED", "canonical output metadata unavailable")
+		return
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

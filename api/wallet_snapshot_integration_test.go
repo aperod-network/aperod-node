@@ -1386,6 +1386,7 @@ func seedWalletSnapshotAPIFixture(
 			copy(value.OneTimePub[:], keyHash[:])
 			txPubHash := crypto.HashBytes([]byte(fmt.Sprintf("wallet-snapshot-tx-pub-%s%03d", ownerTag, i)))
 			copy(value.TxPubKey[:], txPubHash[:])
+			value.EncAmount[0] = 1
 			if err := db.PutUTXO(hash, uint32(i), &value); err != nil {
 				t.Fatal(err)
 			}
