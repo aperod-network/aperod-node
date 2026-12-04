@@ -617,11 +617,16 @@ func (s *Server) restLPoDWalletOutputsSnapshot(w http.ResponseWriter, r *http.Re
 		return
 	}
 	outputs := make([]map[string]interface{}, 0, len(rows))
+	metadataReader := walletOutputMetadataReader{read: entry.read}
 	for _, u := range rows {
 		output := map[string]interface{}{
 			"tx_hash": fmt.Sprintf("%x", u.TxHash[:]), "out_idx": u.OutputIndex, "block_height": u.BlockHeight,
 			"one_time_pub": fmt.Sprintf("%x", u.OneTimePub[:]), "tx_pub_key": fmt.Sprintf("%x", u.TxPubKey[:]),
 			"amount_commit": fmt.Sprintf("%x", u.AmountCommit[:]), "enc_amount": fmt.Sprintf("%x", u.EncAmount[:]),
+		}
+		if err := metadataReader.attach(output, &u); err != nil {
+			writeWalletSnapshotError(w, http.StatusServiceUnavailable, "SNAPSHOT_QUERY_FAILED", "canonical output metadata unavailable")
+			return
 		}
 		var zeroPoint crypto.Point32
 		if u.AmountNAPRO > 0 && (earningsIndexReady || u.TxPubKey == zeroPoint) {

@@ -91,6 +91,13 @@ func walletBlockEvents(
 				"amount_commit": fmt.Sprintf("%x", output.AmountCommit[:]),
 				"enc_amount":    fmt.Sprintf("%x", output.EncAmount[:]),
 			}
+			metadata, err := publicWalletOutputMetadata(&tx, uint32(i))
+			if err != nil {
+				return nil, err
+			}
+			for key, value := range metadata {
+				outputData[key] = value
+			}
 			if output.TxPubKey == zeroPoint {
 				var amount uint64
 				var known bool
