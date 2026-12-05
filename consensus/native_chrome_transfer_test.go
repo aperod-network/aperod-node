@@ -47,6 +47,15 @@ func TestNativeChromeCanonicalTransfer(t *testing.T) {
 	}
 	e, db, deposit, action, keys, priv, _ := positionEngineWithOwner(t, owner.Keys)
 	e.cfg.RingCTCLSAGActivationHeight = 2
+	amountBinding := os.Getenv("NATIVE_CHROME_AMOUNT_BINDING") == "1"
+	if amountBinding {
+		e.cfg.RingCTAmountBindingActivationHeight = 2
+		poolConfig := e.pool.MempoolConfig()
+		poolConfig.RingCTCLSAGActivationHeight = 2
+		poolConfig.RingCTAmountBindingActivationHeight = 2
+		poolConfig.CurrentHeight = func() uint64 { return e.chain.Tip().Header.Height }
+		e.pool = core.NewMempool(poolConfig)
+	}
 	e.pool.SetVerifier(e.txVerifier)
 	acceptPositionBlock(t, e, priv, 3_000_000_000, *deposit)
 	// These are consensus-authorized payout outputs, not UTXO/decoy mocks.
@@ -145,6 +154,11 @@ func TestNativeChromeCanonicalTransfer(t *testing.T) {
 			return
 		}
 		accepted := transactions[0]
+		if amountBinding && accepted.Version != core.TxVersionAmountBinding {
+			t.Error("native wallet did not submit the activated amount-bound transaction version")
+			http.Error(w, "wrong transaction version", 500)
+			return
+		}
 		canonical := e.chain.GetByHeight(block.Header.Height)
 		found := false
 		for _, tx := range canonical.Txs {
@@ -196,7 +210,8 @@ func TestNativeChromeCanonicalTransfer(t *testing.T) {
 	fixtureDir := t.TempDir()
 	input := filepath.Join(fixtureDir, "private-input.json")
 	raw, _ := json.Marshal(map[string]any{
-		"senderPhrase": senderPhrase, "recipientPhrase": recipientPhrase,
+		"transactionVersion": uint8(e.pool.NextSpendVersion()),
+		"senderPhrase":       senderPhrase, "recipientPhrase": recipientPhrase,
 		"sender": string(action.Beneficiary), "recipient": string(crypto.AddressFromKeys(crypto.MainnetByte, recipient.Keys)),
 		"starting": fmt.Sprint(starting), "nodeURL": httpServer.URL, "rpcKey": rpcKey,
 		"manyRewards": manyRewards,
