@@ -76,7 +76,7 @@ func TestRequiredFinalityVotes_DeterministicPropertiesAgainstBigInt(t *testing.T
 
 	random := rand.New(rand.NewPCG(0x51554f52554d, 0x424f554e4453))
 	for range 5000 {
-		n := int(random.Uint64() & math.MaxInt)
+		n := random.IntN(math.MaxInt)
 		threshold := uint32(random.Uint32()%1_000_000) + 1
 		assertQuorumMatchesReference(t, n, threshold)
 	}
