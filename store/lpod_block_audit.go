@@ -623,7 +623,7 @@ func (d *DB) PersistLPoDAuditAt(block *core.Block, settlement *LPoDSettlement, a
 			vaultBefore = lpodPositionVaultID(prior)
 		}
 		record.Positions = append(record.Positions, LPoDAuditPosition{
-			ID: id, Beneficiary: string(post.Deposit.Beneficiary), SignedVault: lpodVaultID(post.Deposit),
+			ID: id, Beneficiary: string(LPoDEffectiveBeneficiary(post)), SignedVault: lpodVaultID(post.Deposit),
 			EffectiveVault: vaultBefore, EffectiveVaultAfter: vaultAfter,
 			DueBefore: dueBefore, Accrued: accrualAmount, Paid: paidAmount, DueAfter: post.Due,
 			PrincipalReturned: principal, APRCarryBefore: carryBefore, APRCarryAfter: pre.APRCarry,
@@ -631,7 +631,7 @@ func (d *DB) PersistLPoDAuditAt(block *core.Block, settlement *LPoDSettlement, a
 		if paidAmount+principal < paidAmount {
 			return fmt.Errorf("lpod audit: output amount overflow")
 		}
-		if err := addAmount(post.Deposit.Beneficiary, paidAmount+principal); err != nil {
+		if err := addAmount(LPoDEffectiveBeneficiary(post), paidAmount+principal); err != nil {
 			return err
 		}
 	}

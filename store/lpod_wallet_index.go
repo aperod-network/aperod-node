@@ -96,7 +96,7 @@ func lpodWalletOwners(
 		candidates[after.GenesisVesting.LiquidityRecipient] = true
 	}
 	for _, position := range after.Positions {
-		candidates[position.Deposit.Beneficiary] = true
+		candidates[LPoDEffectiveBeneficiary(position)] = true
 	}
 	owners := make(map[crypto.Point32]crypto.Address, len(candidates))
 	for address := range candidates {
@@ -277,7 +277,8 @@ func (d *DB) classifyLPoDEarnings(b *core.Block, r *LPoDSettlement, after *LPoDC
 		if p.Due > old.Due {
 			return nil, fmt.Errorf("lpod: invalid payout entitlement")
 		}
-		rewards[p.Deposit.Beneficiary], err = lpodAdd(rewards[p.Deposit.Beneficiary], old.Due-p.Due)
+		recipient := LPoDEffectiveBeneficiary(p)
+		rewards[recipient], err = lpodAdd(rewards[recipient], old.Due-p.Due)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +286,7 @@ func (d *DB) classifyLPoDEarnings(b *core.Block, r *LPoDSettlement, after *LPoDC
 		if p.Withdrawn < prior {
 			return nil, fmt.Errorf("lpod: principal return counter decreased")
 		}
-		principal[p.Deposit.Beneficiary], err = lpodAdd(principal[p.Deposit.Beneficiary], p.Withdrawn-prior)
+		principal[LPoDEffectiveBeneficiary(p)], err = lpodAdd(principal[LPoDEffectiveBeneficiary(p)], p.Withdrawn-prior)
 		if err != nil {
 			return nil, err
 		}

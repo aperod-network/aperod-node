@@ -9,6 +9,7 @@ package core_test
 
 import (
 	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/aperod/aperod/core"
@@ -41,6 +42,20 @@ func buildPartialWithdrawTx(t *testing.T, priv crypto.ValidatorPrivKey, pub cryp
 		Version: core.TxVersionStake,
 		Extra:   extra,
 	}
+}
+
+func buildFullWithdrawTx(t *testing.T, priv crypto.ValidatorPrivKey, pub crypto.ValidatorPubKey) core.Transaction {
+	t.Helper()
+	msg := core.StakeSignMsg(core.StakeWithdraw, pub, 0)
+	sig, err := priv.Sign(msg)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	extra, err := core.EncodeStakeExtra(core.StakeWithdraw, pub, 0, sig)
+	if err != nil {
+		t.Fatalf("EncodeStakeExtra: %v", err)
+	}
+	return core.Transaction{Version: core.TxVersionStake, Extra: extra}
 }
 
 // TestStaking_PartialWithdraw_BelowMinimum (#355) — withdrawing an amount that
@@ -98,6 +113,81 @@ func TestStaking_PartialWithdraw_Valid(t *testing.T) {
 	wantEndBlock := blockHeight + core.PartialUnbondingBlocks
 	if ub.EndBlock != wantEndBlock {
 		t.Errorf("UnbondingEntry.EndBlock: got %d, want %d", ub.EndBlock, wantEndBlock)
+	}
+}
+
+func TestStaking_FullWithdrawRejectsUnbondHeightOverflow(t *testing.T) {
+	priv, pub := makeValidatorKey(t)
+	reg := core.NewValidatorRegistry()
+	reg.InitFromGenesis([]crypto.ValidatorPubKey{pub}, core.MinStakeNAPR)
+
+	height := uint64(math.MaxUint64) - core.UnbondingBlocks + 1
+	if err := reg.ProcessStakeTx(buildFullWithdrawTx(t, priv, pub), height); err == nil {
+		t.Fatal("full withdrawal with an overflowing unlock height must be rejected")
+	}
+	entry, ok := reg.GetEntry(pub)
+	if !ok {
+		t.Fatal("validator entry disappeared after rejected withdrawal")
+	}
+	if entry.Status != core.ValidatorActive || entry.UnbondEndBlock != 0 {
+		t.Fatalf("rejected withdrawal changed state: status=%v end=%d", entry.Status, entry.UnbondEndBlock)
+	}
+}
+
+func TestStaking_FullWithdrawAllowsMaximumUnbondHeight(t *testing.T) {
+	priv, pub := makeValidatorKey(t)
+	reg := core.NewValidatorRegistry()
+	reg.InitFromGenesis([]crypto.ValidatorPubKey{pub}, core.MinStakeNAPR)
+
+	height := uint64(math.MaxUint64) - core.UnbondingBlocks
+	if err := reg.ProcessStakeTx(buildFullWithdrawTx(t, priv, pub), height); err != nil {
+		t.Fatalf("full withdrawal at the maximum representable unlock height: %v", err)
+	}
+	entry, ok := reg.GetEntry(pub)
+	if !ok {
+		t.Fatal("validator entry disappeared after valid withdrawal")
+	}
+	if entry.Status != core.ValidatorUnbonding || entry.UnbondEndBlock != math.MaxUint64 {
+		t.Fatalf("valid boundary withdrawal state: status=%v end=%d", entry.Status, entry.UnbondEndBlock)
+	}
+}
+
+func TestStaking_PartialWithdrawRejectsUnbondHeightOverflow(t *testing.T) {
+	priv, pub := makeValidatorKey(t)
+	const initialStake = core.MinStakeNAPR + 2
+	reg := core.NewValidatorRegistry()
+	reg.InitFromGenesis([]crypto.ValidatorPubKey{pub}, initialStake)
+
+	height := uint64(math.MaxUint64) - core.PartialUnbondingBlocks + 1
+	if err := reg.ProcessStakeTx(buildPartialWithdrawTx(t, priv, pub, 1), height); err == nil {
+		t.Fatal("partial withdrawal with an overflowing unlock height must be rejected")
+	}
+	entry, ok := reg.GetEntry(pub)
+	if !ok {
+		t.Fatal("validator entry disappeared after rejected withdrawal")
+	}
+	if entry.StakeNAPR != initialStake || len(entry.UnbondingQueue) != 0 {
+		t.Fatalf("rejected withdrawal changed state: stake=%d queue=%d", entry.StakeNAPR, len(entry.UnbondingQueue))
+	}
+}
+
+func TestStaking_PartialWithdrawAllowsMaximumUnbondHeight(t *testing.T) {
+	priv, pub := makeValidatorKey(t)
+	const initialStake = core.MinStakeNAPR + 2
+	reg := core.NewValidatorRegistry()
+	reg.InitFromGenesis([]crypto.ValidatorPubKey{pub}, initialStake)
+
+	height := uint64(math.MaxUint64) - core.PartialUnbondingBlocks
+	if err := reg.ProcessStakeTx(buildPartialWithdrawTx(t, priv, pub, 1), height); err != nil {
+		t.Fatalf("partial withdrawal at the maximum representable unlock height: %v", err)
+	}
+	entry, ok := reg.GetEntry(pub)
+	if !ok {
+		t.Fatal("validator entry disappeared after valid partial withdrawal")
+	}
+	if entry.StakeNAPR != initialStake-1 || len(entry.UnbondingQueue) != 1 ||
+		entry.UnbondingQueue[0].EndBlock != math.MaxUint64 {
+		t.Fatalf("valid boundary partial-withdrawal state: stake=%d queue=%+v", entry.StakeNAPR, entry.UnbondingQueue)
 	}
 }
 
@@ -207,6 +297,13 @@ func TestReplayBlockStakeTxs_RestartSafety(t *testing.T) {
 	if !ok1 || entry1.Status != core.ValidatorPending {
 		t.Fatalf("first run: validator not registered or wrong status (ok=%v, status=%v)", ok1, entry1.Status)
 	}
+	if !reg1.CollateralIndexComplete() || len(entry1.CollateralLots) != 1 ||
+		entry1.CollateralLots[0].TxHash != burnHash ||
+		entry1.CollateralLots[0].OutputIndex != 0 ||
+		entry1.CollateralLots[0].Amount != stakeAmt ||
+		entry1.CollateralLots[0].Blind != blind {
+		t.Fatalf("first run: collateral lot does not match deposited UTXO: %+v", entry1.CollateralLots)
+	}
 
 	// ── "Restart" — fresh registry and UTXOSet (simulates node restart) ──────
 	// On restart the active UTXO set is empty (or contains genesis only).
@@ -232,6 +329,12 @@ func TestReplayBlockStakeTxs_RestartSafety(t *testing.T) {
 	}
 	if entry2.StakeNAPR != stakeAmt {
 		t.Errorf("restart: stake = %d nAPRO, want %d nAPRO", entry2.StakeNAPR, stakeAmt)
+	}
+	if !reg2.CollateralIndexComplete() || len(entry2.CollateralLots) != 1 ||
+		entry2.CollateralLots[0].TxHash != burnHash ||
+		entry2.CollateralLots[0].Amount != stakeAmt ||
+		entry2.CollateralLots[0].Blind != blind {
+		t.Fatalf("restart: replay did not restore exact collateral lot: %+v", entry2.CollateralLots)
 	}
 
 	// The burn UTXO must be in the staked set — cannot be reused as ring decoy.
@@ -623,6 +726,9 @@ func TestApplyBlockStakeTxs_RollbackOnPartialFailure(t *testing.T) {
 	}
 	if after1 {
 		t.Error("registry has a new entry for pub1 after rollback")
+	}
+	if !reg.CollateralIndexComplete() {
+		t.Error("failed block left collateral index completeness changed after rollback")
 	}
 
 	// ── UTXO-A must be back in the active set ─────────────────────────────────

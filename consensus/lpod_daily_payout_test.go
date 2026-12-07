@@ -78,9 +78,14 @@ func TestLPoDDailyValidatorPayoutIsOwnerOpenableAndReorgSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, db, deposit, _, owner, priv, dbPath := positionEngineWithOwner(t, keys.Keys)
-	e.cfg.LPoDValidatorDailyUpgradeHeight = 3
+	e.cfg.LPoDValidatorDailyUpgradeHeight = 20
 
-	acceptPositionBlock(t, e, priv, 3_000_000_000)
+	// Fund the decoy set with real, canonical legacy reward outputs before
+	// activation. A tiny fixture without 15 on-chain decoys cannot prove a
+	// subsequent ordinary CLSAG spend; synthetic ring members are forbidden.
+	for e.chain.Tip().Header.Height+1 < e.cfg.LPoDValidatorDailyUpgradeHeight {
+		acceptPositionBlock(t, e, priv, 3_000_000_000)
+	}
 	beforeActivation, err := db.LoadLPoDCheckpoint()
 	if err != nil || beforeActivation == nil {
 		t.Fatalf("load pre-activation checkpoint: %v", err)
@@ -289,6 +294,44 @@ func TestLPoDDailyValidatorPayoutIsOwnerOpenableAndReorgSafe(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].TxHash != row.TxHash ||
 		rows[0].OutputIndex != row.OutputIndex {
 		t.Fatalf("daily wallet credit duplicated or disappeared after reorg replay: rows=%d err=%v", len(rows), err)
+	}
+
+	// A history row and an unlocked output alone do not prove spendability.
+	// Spend the combined validator/Guardian daily credit through the normal
+	// CLSAG transaction verifier and canonical block commit after replay.
+	available := e.utxos.Get(row.TxHash, row.OutputIndex)
+	if available == nil || available.ProtocolLocked {
+		t.Fatal("replayed daily payout is unavailable for an ordinary spend")
+	}
+	blind, err := crypto.DeterministicPaymentBlind(*h, amount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := core.OwnedUTXO{
+		UTXO: *available, Amount: amount, Blind: blind, HsScalar: *h,
+	}
+	recipient, err := crypto.GenerateWalletKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spend, err := core.NewTxBuilder(
+		owner.Spend.Private, owner.View.Private, owner.Spend.Public,
+		[]core.OwnedUTXO{input}, core.InitialBaseFeePerByte,
+	).WithVersion(core.TxVersionCLSAG).WithDecoySet(e.utxos).
+		Build(amount/2, crypto.AddressFromKeys(crypto.MainnetByte, recipient), rewardAddress)
+	if err != nil {
+		t.Fatalf("build ordinary spend of daily payout: %v", err)
+	}
+	if err := e.txVerifier.VerifyTx(&spend.Tx); err != nil {
+		t.Fatalf("daily payout cannot fund a verified ordinary transaction: %v", err)
+	}
+	e.cfg.RingCTCLSAGActivationHeight = 2
+	acceptPositionBlock(t, e, priv, 3_000_000_000, spend.Tx)
+	if !e.utxos.IsSpent(spend.Tx.Inputs[0].KeyImage) {
+		t.Fatal("ordinary spend of daily payout did not commit")
+	}
+	if err := e.txVerifier.VerifyTx(&spend.Tx); err == nil {
+		t.Fatal("already spent daily payout was accepted a second time")
 	}
 }
 

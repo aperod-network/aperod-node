@@ -120,7 +120,7 @@ func (v *VestingSchedule) UnlockPercent(totalAmount uint64, genesisTime, now int
 // For immediate and linear schedules this equals genesisTime.
 func (v *VestingSchedule) CliffAt(genesisTime int64) int64 {
 	if v.Type == VestingCliffLinear {
-		return genesisTime + v.CliffSeconds
+		return saturatingTimestampSum(genesisTime, v.CliffSeconds)
 	}
 	return genesisTime
 }
@@ -132,11 +132,36 @@ func (v *VestingSchedule) FullUnlockAt(genesisTime int64) int64 {
 	case VestingImmediate, "":
 		return genesisTime
 	case VestingLinear:
-		return genesisTime + v.VestSeconds
+		if v.VestSeconds <= 0 {
+			return genesisTime
+		}
+		return saturatingTimestampSum(genesisTime, v.VestSeconds)
 	case VestingCliffLinear:
-		return genesisTime + v.CliffSeconds + v.VestSeconds
+		if v.VestSeconds <= 0 {
+			return saturatingTimestampSum(genesisTime, v.CliffSeconds)
+		}
+		return saturatingTimestampSum(genesisTime, v.CliffSeconds, v.VestSeconds)
 	default:
 		// F-17 fix: unknown type → never unlocks (max int64 timestamp).
 		return 1<<62 - 1
 	}
+}
+
+// saturatingTimestampSum prevents a duration overflow from wrapping an unlock
+// boundary into the past or changing a positive duration into an early release.
+// Sum all terms before clamping so opposite-signed values retain exact arithmetic.
+func saturatingTimestampSum(values ...int64) int64 {
+	sum := new(big.Int)
+	for _, value := range values {
+		sum.Add(sum, big.NewInt(value))
+	}
+	maximum := big.NewInt(1<<63 - 1)
+	minimum := big.NewInt(-(1 << 63))
+	if sum.Cmp(maximum) > 0 {
+		return maximum.Int64()
+	}
+	if sum.Cmp(minimum) < 0 {
+		return minimum.Int64()
+	}
+	return sum.Int64()
 }

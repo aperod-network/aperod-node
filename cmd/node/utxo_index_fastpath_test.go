@@ -13,6 +13,7 @@ package main
 // that the store round-trip works end-to-end.
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -143,6 +144,258 @@ func TestUTXOFromIndex_SkipsBlockScan(t *testing.T) {
 	if result.ScanFrom != wantScanFrom {
 		t.Errorf("ScanFrom: want %d (no blocks scanned), got %d",
 			wantScanFrom, result.ScanFrom)
+	}
+}
+
+func TestUTXOFromIndex_ReplaysEpochsWithoutStakeBlocks(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, pub := buildChainFP(t, dir, int(core.EpochLength))
+	tip := blocks[len(blocks)-1]
+
+	utxos := core.NewUTXOSet()
+	registry := core.NewValidatorRegistry()
+	registry.SetUTXOSet(utxos)
+	registry.RestoreFromSnapshot(core.RegistrySnapshot{
+		Validators: map[string]*core.ValidatorEntry{
+			pub.Hex(): {
+				PubKey:          pub,
+				StakeNAPR:       core.MinStakeNAPR,
+				Status:          core.ValidatorPending,
+				ActivationEpoch: 1,
+			},
+		},
+	})
+
+	var wg sync.WaitGroup
+	_, err := runStartupScan(startupScanParams{
+		DataDir:       dir,
+		TipHeight:     tip.Header.Height,
+		TipHashHex:    hex32FP(tip.Hash()),
+		DB:            db,
+		UTXOs:         utxos,
+		Registry:      registry,
+		KiFromIndex:   true,
+		UTXOFromIndex: true,
+		Log:           discardLog(),
+		SnapshotWg:    &wg,
+	})
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("runStartupScan: %v", err)
+	}
+
+	entry := registry.TakeSnapshot().Validators[pub.Hex()]
+	if entry == nil || entry.Status != core.ValidatorActive {
+		t.Fatalf("fast-path epoch replay status = %v, want active", entry)
+	}
+	snapshot, _, err := loadStartupSnapshotWithFallback(dir, tip.Header.Height, hex32FP(tip.Hash()), discardLog())
+	if err != nil {
+		t.Fatalf("load fast-path snapshot: %v", err)
+	}
+	if got := snapshot.Registry.Validators[pub.Hex()].Status; got != core.ValidatorActive {
+		t.Fatalf("saved registry status = %s, want active", got)
+	}
+	if !startupSnapshotHasCurrentRegistryReplay(*snapshot) {
+		t.Fatalf("saved registry replay version = %d, want %d",
+			snapshot.RegistryReplayVersion, startupRegistryReplayVersion)
+	}
+}
+
+func TestSnapshotRegistryRebuiltFromTipBoundStakeIndex(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, pub := buildChainFP(t, dir, int(core.EpochLength))
+	tip := blocks[len(blocks)-1]
+	tipHash := tip.Hash()
+	var tipHeightBytes [8]byte
+	binary.LittleEndian.PutUint64(tipHeightBytes[:], tip.Header.Height)
+	if err := db.PutMetaSync("tip/hash", tipHash[:]); err != nil {
+		t.Fatalf("store canonical tip hash: %v", err)
+	}
+	if err := db.PutMetaSync("tip/height", tipHeightBytes[:]); err != nil {
+		t.Fatalf("store canonical tip height: %v", err)
+	}
+	if err := db.StoreStartupIndexCompletionAtTip(tip.Header.Height, tipHash); err != nil {
+		t.Fatalf("store exact-tip index completion: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database before restart replay: %v", err)
+	}
+	reopened, err := store.Open(filepath.Join(dir, "chain.db"))
+	if err != nil {
+		t.Fatalf("reopen database before registry replay: %v", err)
+	}
+	t.Cleanup(func() { testutil.CleanupClose(t, reopened) })
+	db = reopened
+
+	_, stalePub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatalf("GenerateValidatorKey for stale snapshot entry: %v", err)
+	}
+	base := core.RegistrySnapshot{
+		Validators: map[string]*core.ValidatorEntry{
+			pub.Hex(): {
+				PubKey: pub, StakeNAPR: core.MinStakeNAPR,
+				Status: core.ValidatorPending, ActivationEpoch: 1,
+			},
+		},
+	}
+	registry := core.NewValidatorRegistry()
+	registry.RestoreFromSnapshot(core.RegistrySnapshot{
+		Validators: map[string]*core.ValidatorEntry{
+			stalePub.Hex(): {
+				PubKey: stalePub, StakeNAPR: core.MinStakeNAPR,
+				Status: core.ValidatorActive,
+			},
+		},
+		DynamicMinNAPR: 73,
+	})
+	utxos := core.NewUTXOSet()
+	registry.SetUTXOSet(utxos)
+
+	if err := rebuildRegistryFromCanonicalStakeIndex(
+		db, registry, base, 73, utxos, tip.Header.Height, tipHash, discardLog(),
+	); err != nil {
+		t.Fatalf("rebuild registry from the exact-tip stake index: %v", err)
+	}
+	got := registry.TakeSnapshot()
+	if got.Validators[stalePub.Hex()] != nil {
+		t.Fatal("restored stale validator entry survived canonical registry replay")
+	}
+	if entry := got.Validators[pub.Hex()]; entry == nil || entry.Status != core.ValidatorActive {
+		t.Fatalf("epoch-replayed genesis validator = %+v, want active", entry)
+	}
+	if got.DynamicMinNAPR != 73 {
+		t.Fatalf("dynamic minimum stake = %d, want preserved snapshot value 73", got.DynamicMinNAPR)
+	}
+	if err := saveRegistryReplaySnapshot(
+		dir, db, utxos, registry, tip.Header.Height, tipHash, 0,
+	); err != nil {
+		t.Fatalf("persist migrated registry snapshot: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close migrated snapshot database: %v", err)
+	}
+	reopened, err = store.Open(filepath.Join(dir, "chain.db"))
+	if err != nil {
+		t.Fatalf("reopen migrated snapshot database: %v", err)
+	}
+	t.Cleanup(func() { testutil.CleanupClose(t, reopened) })
+	snapshot, _, err := loadStartupSnapshotWithFallback(
+		dir, tip.Header.Height, hex32FP(tipHash), discardLog(),
+	)
+	if err != nil {
+		t.Fatalf("load migrated registry snapshot after restart: %v", err)
+	}
+	if !startupSnapshotHasCurrentRegistryReplay(*snapshot) {
+		t.Fatalf("migrated registry replay version = %d, want %d",
+			snapshot.RegistryReplayVersion, startupRegistryReplayVersion)
+	}
+}
+
+func TestSnapshotRegistryReplayRequiresExactTipMarkerBeforeReset(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, stalePub := buildChainFP(t, dir, 1)
+	tip := blocks[len(blocks)-1]
+	staleRegistry := core.NewValidatorRegistry()
+	staleRegistry.RestoreFromSnapshot(core.RegistrySnapshot{
+		Validators: map[string]*core.ValidatorEntry{
+			stalePub.Hex(): {
+				PubKey: stalePub, StakeNAPR: core.MinStakeNAPR,
+				Status: core.ValidatorActive,
+			},
+		},
+	})
+	baseRegistry := core.NewValidatorRegistry()
+	base := baseRegistry.TakeSnapshot()
+
+	err := rebuildRegistryFromCanonicalStakeIndex(
+		db, staleRegistry, base, 0, core.NewUTXOSet(),
+		tip.Header.Height, tip.Hash(), discardLog(),
+	)
+	if err == nil {
+		t.Fatal("replayed registry snapshot without an exact-tip completion marker")
+	}
+	if got := staleRegistry.TakeSnapshot(); got.Validators[stalePub.Hex()] == nil {
+		t.Fatal("registry changed before exact-tip marker validation")
+	}
+}
+
+func TestUTXOFromIndex_FailsClosedWhenIndexedStakeBlockIsUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, pub := buildChainFP(t, dir, 1)
+	tip := blocks[len(blocks)-1]
+	if err := db.PutRawBlock(tip.Hash(), tip.Header.Height, []byte("{")); err != nil {
+		t.Fatalf("corrupt fixture stake block: %v", err)
+	}
+
+	utxos := core.NewUTXOSet()
+	registry := core.NewValidatorRegistry()
+	registry.SetUTXOSet(utxos)
+	var wg sync.WaitGroup
+	_, err := runStartupScan(startupScanParams{
+		DataDir:           dir,
+		TipHeight:         tip.Header.Height,
+		TipHashHex:        hex32FP(tip.Hash()),
+		DB:                db,
+		UTXOs:             utxos,
+		Registry:          registry,
+		KiFromIndex:       true,
+		UTXOFromIndex:     true,
+		StakeBlockHeights: []uint64{tip.Header.Height},
+		Log:               discardLog(),
+		SnapshotWg:        &wg,
+	})
+	wg.Wait()
+	if err == nil {
+		t.Fatal("runStartupScan accepted an unreadable indexed stake block")
+	}
+	if registry.TakeSnapshot().Validators[pub.Hex()] != nil {
+		t.Fatal("registry changed despite unreadable indexed stake block")
+	}
+}
+
+func TestUTXOFromIndexRejectsBodyNotMatchingCanonicalHeightIndex(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, pub := buildChainFP(t, dir, 1)
+	tip := blocks[len(blocks)-1]
+	if err := db.PutStakeBlockHeight(tip.Header.Height); err != nil {
+		t.Fatalf("index stake block height: %v", err)
+	}
+	noncanonical := *tip
+	noncanonical.Header.Timestamp++
+	noncanonical.Txs = []core.Transaction{{Version: core.TxVersionStake}}
+	noncanonical.Header.MerkleRoot = core.MerkleRoot(noncanonical.Txs)
+	raw, err := json.Marshal(noncanonical)
+	if err != nil {
+		t.Fatalf("marshal noncanonical body: %v", err)
+	}
+	if err := db.PutRawBlock(tip.Hash(), tip.Header.Height, raw); err != nil {
+		t.Fatalf("replace indexed body while retaining old hash key: %v", err)
+	}
+
+	utxos := core.NewUTXOSet()
+	registry := core.NewValidatorRegistry()
+	registry.SetUTXOSet(utxos)
+	var wg sync.WaitGroup
+	_, err = runStartupScan(startupScanParams{
+		DataDir:           dir,
+		TipHeight:         tip.Header.Height,
+		TipHashHex:        hex32FP(tip.Hash()),
+		DB:                db,
+		UTXOs:             utxos,
+		Registry:          registry,
+		KiFromIndex:       true,
+		UTXOFromIndex:     true,
+		StakeBlockHeights: []uint64{tip.Header.Height},
+		Log:               discardLog(),
+		SnapshotWg:        &wg,
+	})
+	wg.Wait()
+	if err == nil {
+		t.Fatal("accepted a stake body that differs from the canonical height index")
+	}
+	if registry.TakeSnapshot().Validators[pub.Hex()] != nil {
+		t.Fatal("registry changed after canonical-body mismatch")
 	}
 }
 
@@ -286,5 +539,46 @@ func TestUTXOFromIndex_FallbackOnEmptyIndex(t *testing.T) {
 	// way it must NOT equal tipHeight+1 which would mean fast path ran).
 	if result.ScanFrom == tipHeight+1 {
 		t.Errorf("expected full scan but got fast-path ScanFrom=%d", result.ScanFrom)
+	}
+}
+
+func TestStartupScan_ReplaysEpochTransitions(t *testing.T) {
+	dir := t.TempDir()
+	db, blocks, _, pub := buildChainFP(t, dir, int(core.EpochLength))
+	tip := blocks[len(blocks)-1]
+
+	utxos := core.NewUTXOSet()
+	registry := core.NewValidatorRegistry()
+	registry.SetUTXOSet(utxos)
+	registry.RestoreFromSnapshot(core.RegistrySnapshot{
+		Validators: map[string]*core.ValidatorEntry{
+			pub.Hex(): {
+				PubKey:          pub,
+				StakeNAPR:       core.MinStakeNAPR,
+				Status:          core.ValidatorPending,
+				ActivationEpoch: 1,
+			},
+		},
+	})
+
+	var wg sync.WaitGroup
+	_, err := runStartupScan(startupScanParams{
+		DataDir:     dir,
+		TipHeight:   tip.Header.Height,
+		TipHashHex:  hex32FP(tip.Hash()),
+		DB:          db,
+		UTXOs:       utxos,
+		Registry:    registry,
+		KiFromIndex: true,
+		Log:         discardLog(),
+		SnapshotWg:  &wg,
+	})
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("runStartupScan: %v", err)
+	}
+	entry := registry.TakeSnapshot().Validators[pub.Hex()]
+	if entry == nil || entry.Status != core.ValidatorActive {
+		t.Fatalf("full-scan epoch replay status = %v, want active", entry)
 	}
 }

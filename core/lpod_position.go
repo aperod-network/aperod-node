@@ -133,7 +133,7 @@ func LPoDOwnershipRing(pub crypto.Point32) []crypto.RingMember {
 
 // IsLPoDPosition reports whether tx is an LPoD position or top-up transaction.
 func (tx *Transaction) IsLPoDPosition() bool {
-	return tx != nil && (tx.Version == TxVersionLPoDPosition || tx.Version == TxVersionLPoDTopUp)
+	return tx != nil && (tx.Version == TxVersionLPoDPosition || tx.Version == TxVersionLPoDTopUp || tx.Version == TxVersionLPoDRecovery)
 }
 
 // IsLPoDPayout reports whether tx is an LPoD payout transaction.
@@ -145,12 +145,22 @@ func (tx *Transaction) LPoDPositionAction() (*LPoDPositionAction, error) {
 		return nil, fmt.Errorf("lpod: invalid position payload")
 	}
 	var a LPoDPositionAction
-	if err := json.Unmarshal(tx.Extra, &a); err != nil {
-		return nil, err
-	}
-	canonical, _ := json.Marshal(a)
-	if string(canonical) != string(tx.Extra) {
-		return nil, fmt.Errorf("lpod: noncanonical position encoding")
+	var message crypto.Hash32
+	if tx.Version == TxVersionLPoDRecovery {
+		recovery, err := DecodeLPoDRecoveryExtra(tx.Extra)
+		if err != nil {
+			return nil, err
+		}
+		a, message = recovery.Withdrawal, recovery.Message()
+	} else {
+		if err := json.Unmarshal(tx.Extra, &a); err != nil {
+			return nil, err
+		}
+		canonical, _ := json.Marshal(a)
+		if string(canonical) != string(tx.Extra) {
+			return nil, fmt.Errorf("lpod: noncanonical position encoding")
+		}
+		message = a.Message()
 	}
 	validIdentity := a.Genesis != (crypto.Hash32{}) && a.PositionID != (crypto.Hash32{}) && a.Amount != 0
 	if a.Action != LPoDTopUp {
@@ -159,7 +169,8 @@ func (tx *Transaction) LPoDPositionAction() (*LPoDPositionAction, error) {
 		validIdentity = validIdentity && a.SourceTx != (crypto.Hash32{}) && a.SourcePub != (crypto.Point32{})
 	}
 	validVersion := (tx.Version == TxVersionLPoDPosition && (a.Action == LPoDDeposit || a.Action == LPoDWithdraw)) ||
-		(tx.Version == TxVersionLPoDTopUp && a.Action == LPoDTopUp)
+		(tx.Version == TxVersionLPoDTopUp && a.Action == LPoDTopUp) ||
+		(tx.Version == TxVersionLPoDRecovery && a.Action == LPoDWithdraw)
 	if !validIdentity || !validVersion {
 		return nil, fmt.Errorf("lpod: invalid action or position identity")
 	}
@@ -178,7 +189,7 @@ func (tx *Transaction) LPoDPositionAction() (*LPoDPositionAction, error) {
 	if len(tx.Signatures) != expectedSignatures {
 		return nil, fmt.Errorf("lpod: missing ownership proof")
 	}
-	ok, err := crypto.MLSAGVerifyV4(a.Message(), LPoDOwnershipRing(a.Owner), crypto.Commitment(a.Owner), 0, tx.Signatures[0])
+	ok, err := crypto.MLSAGVerifyV4(message, LPoDOwnershipRing(a.Owner), crypto.Commitment(a.Owner), 0, tx.Signatures[0])
 	if err != nil || !ok {
 		return nil, fmt.Errorf("lpod: owner signature rejected")
 	}

@@ -44,6 +44,13 @@ func nativeSlashProofFixture(t *testing.T) (string, *DB, core.SlashVoteProof, Sl
 	if err := block.Header.Sign(private); err != nil {
 		t.Fatal(err)
 	}
+	conflicting := core.Block{Header: core.BlockHeader{
+		Height: 100, Timestamp: 3, Round: 100, PrevHash: genesis.Hash(),
+		ValidatorPub: public, MerkleRoot: core.MerkleRoot(nil),
+	}}
+	if err := conflicting.Header.Sign(private); err != nil {
+		t.Fatal(err)
+	}
 	for _, b := range []core.Block{genesis, block} {
 		raw, err := json.Marshal(b)
 		if err != nil {
@@ -52,6 +59,14 @@ func nativeSlashProofFixture(t *testing.T) (string, *DB, core.SlashVoteProof, Sl
 		if err := db.PutRawBlock(b.Hash(), b.Header.Height, raw); err != nil {
 			t.Fatal(err)
 		}
+	}
+	conflictingRaw, err := json.Marshal(conflicting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictingHash := conflicting.Hash()
+	if err := db.putSync(append(append([]byte(nil), prefixBlock...), conflictingHash[:]...), conflictingRaw); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.PutTip(block.Hash(), block.Header.Height); err != nil {
 		t.Fatal(err)
@@ -63,14 +78,17 @@ func nativeSlashProofFixture(t *testing.T) (string, *DB, core.SlashVoteProof, Sl
 	}
 	proof := core.SlashVoteProof{
 		Genesis: genesis.Hash(), Height: block.Header.Height,
-		BlockHash1: block.Hash(), BlockHash2: crypto.HashStr("conflicting-finality-commitment"),
+		Round: block.Header.Round, Phase: crypto.FinalityVotePhaseCommit,
+		BlockHash1: block.Hash(), BlockHash2: conflicting.Hash(),
 	}
 	copy(proof.Validator[:], public)
 	for _, item := range []struct {
 		hash crypto.Hash32
 		sig  *[64]byte
 	}{{proof.BlockHash1, &proof.Signature1}, {proof.BlockHash2, &proof.Signature2}} {
-		message, err := crypto.ChainBoundFinalityVoteMessage(proof.Genesis, proof.Height, item.hash)
+		message, err := crypto.RoundBoundFinalityVoteMessage(
+			proof.Genesis, proof.Height, proof.Round, proof.Phase, item.hash,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +98,17 @@ func nativeSlashProofFixture(t *testing.T) (string, *DB, core.SlashVoteProof, Sl
 		}
 		copy(item.sig[:], signature)
 	}
-	rules := SlashVoteRules{Genesis: genesis.Hash(), ActivationHeight: 100}
+	rules := SlashVoteRules{
+		Genesis: genesis.Hash(), ActivationHeight: 100,
+		ValidateConflictingCandidate: func(canonical, candidate core.Block) error {
+			if candidate.Header.PrevHash != canonical.Header.PrevHash ||
+				candidate.Header.ValidatorPub.Hex() != canonical.Header.ValidatorPub.Hex() ||
+				candidate.Header.Round != canonical.Header.Round {
+				return errors.New("candidate violates historical proposer/parent rules")
+			}
+			return nil
+		},
+	}
 	if _, err := db.VerifyPendingSlashVoteProof(proof, rules); err != nil {
 		t.Fatalf("valid native-storage control failed: %v", err)
 	}
@@ -162,6 +190,11 @@ func TestPendingSlashVoteProofNativeFailuresDoNotAuthorize(t *testing.T) {
 	if ref, err := db.SavePendingSlashVoteProof(proof, disabled); err == nil || ref != (PendingSlashVoteRef{}) {
 		t.Fatal("unset fork admitted evidence")
 	}
+	missingCandidateRules := rules
+	missingCandidateRules.ValidateConflictingCandidate = nil
+	if ref, err := db.SavePendingSlashVoteProof(proof, missingCandidateRules); err == nil || ref != (PendingSlashVoteRef{}) {
+		t.Fatal("proof without complete candidate validation was saved")
+	}
 	closeSlashProofDB(t, db)
 	readonly, err := OpenLPoDAuditReadOnly(dir)
 	if err != nil {
@@ -222,6 +255,40 @@ func TestPendingSlashVoteProofNeverFallsBackToLiveOrMissingCommittee(t *testing.
 	}
 	if _, err := db.VerifyPendingSlashVoteProof(proof, rules); err == nil {
 		t.Fatal("missing historical committee was silently replaced")
+	}
+}
+
+func TestPendingSlashVoteProofRequiresStoredCandidateAndFullValidation(t *testing.T) {
+	_, db, proof, rules := nativeSlashProofFixture(t)
+	rejecting := rules
+	rejecting.ValidateConflictingCandidate = func(core.Block, core.Block) error {
+		return errors.New("candidate fails historical consensus rules")
+	}
+	if _, err := db.VerifyPendingSlashVoteProof(proof, rejecting); err == nil {
+		t.Fatal("candidate rejected by historical consensus was accepted")
+	}
+	if ref, err := db.SavePendingSlashVoteProof(proof, rejecting); err == nil ||
+		ref != (PendingSlashVoteRef{}) {
+		t.Fatal("rejected candidate created a pending evidence reference")
+	}
+	iterator := db.db.NewIterator(nil, nil)
+	for iterator.Next() {
+		if bytes.HasPrefix(iterator.Key(), []byte(pendingSlashVotePrefix)) {
+			iterator.Release()
+			t.Fatal("rejected candidate mutated the pending evidence journal")
+		}
+	}
+	if err := iterator.Error(); err != nil {
+		iterator.Release()
+		t.Fatal(err)
+	}
+	iterator.Release()
+	conflictingHash := proof.BlockHash2
+	if err := db.del(append(append([]byte(nil), prefixBlock...), conflictingHash[:]...)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.VerifyPendingSlashVoteProof(proof, rules); err == nil {
+		t.Fatal("missing conflicting block body was silently accepted")
 	}
 }
 

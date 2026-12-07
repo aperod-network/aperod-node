@@ -568,7 +568,19 @@ func (s ValidatorStatus) String() string {
 // The amount is locked for PartialUnbondingBlocks to prevent slashing evasion.
 type UnbondingEntry struct {
 	Amount   uint64 // nAPRO being unbonded
-	EndBlock uint64 // block height after which this entry is released
+	EndBlock uint64 // block height after which this legacy queue entry matures
+}
+
+// StakeCollateralLot preserves the exact UTXO backing one validator deposit.
+// The blind is already part of the public staking payload and is retained so a
+// future versioned slash/withdrawal transition can deterministically update the
+// commitment without guessing which outputs make up aggregate stake.
+type StakeCollateralLot struct {
+	TxHash        crypto.Hash32      `json:"tx_hash"`
+	OutputIndex   uint32             `json:"output_index"`
+	Amount        uint64             `json:"amount_napr"`
+	Blind         crypto.BlindFactor `json:"blind"`
+	DepositHeight uint64             `json:"deposit_height"`
 }
 
 // ValidatorEntry is one validator's record in the registry.
@@ -576,9 +588,14 @@ type ValidatorEntry struct {
 	PubKey          crypto.ValidatorPubKey
 	StakeNAPR       uint64
 	Status          ValidatorStatus
-	ActivationEpoch uint64           // epoch when the validator first becomes eligible
-	UnbondEndBlock  uint64           // block height after which stake is released (full Unbonding only)
-	UnbondingQueue  []UnbondingEntry // partial withdrawal queue; released in UpdateEpoch
+	ActivationEpoch uint64               // epoch when the validator first becomes eligible
+	UnbondEndBlock  uint64               // block height after which stake is released (full Unbonding only)
+	UnbondingQueue  []UnbondingEntry     // legacy amount/time queue; contains no backing-UTXO references
+	CollateralLots  []StakeCollateralLot `json:"collateral_lots,omitempty"`
+	// StakeDepositIndexComplete is false for old snapshots and legacy deposits.
+	// It attests only that replayed real deposits have an outpoint record; it
+	// does not prove that aggregate/genesis stake is backed by collateral lots.
+	StakeDepositIndexComplete bool `json:"stake_deposit_index_complete,omitempty"`
 	// Seeded marks entries that were synthetically inserted by SeedFromObservedProducers
 	// during startup when the registry was empty.  Such entries carry exactly
 	// MinStakeNAPR so that epoch-churn ordering is not skewed.  The first real
@@ -687,6 +704,21 @@ func NewValidatorRegistry() *ValidatorRegistry {
 	}
 }
 
+// CollateralIndexComplete reports whether every replayed real stake deposit
+// has an exact backing-outpoint record. Old snapshots and legacy deposits fail
+// closed. This is not proof that aggregate/genesis stake has collateral or that
+// any collateral can already be released.
+func (r *ValidatorRegistry) CollateralIndexComplete() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, entry := range r.validators {
+		if !entry.Seeded && !entry.StakeDepositIndexComplete {
+			return false
+		}
+	}
+	return true
+}
+
 // SetUTXOSet wires the UTXO set into the registry so ProcessStakeTx can verify
 // and burn the depositor's UTXO.  Must be called before any blocks are processed.
 func (r *ValidatorRegistry) SetUTXOSet(utxos *UTXOSet) {
@@ -748,11 +780,12 @@ func (r *ValidatorRegistry) InitFromGenesis(pubs []crypto.ValidatorPubKey, genes
 		key := pub.Hex()
 		if _, exists := r.validators[key]; !exists {
 			r.validators[key] = &ValidatorEntry{
-				PubKey:          pub,
-				StakeNAPR:       genesisStake,
-				Status:          ValidatorActive,
-				ActivationEpoch: 0,
-				StakeGeneration: 1,
+				PubKey:                    pub,
+				StakeNAPR:                 genesisStake,
+				Status:                    ValidatorActive,
+				ActivationEpoch:           0,
+				StakeGeneration:           1,
+				StakeDepositIndexComplete: true,
 			}
 		}
 	}
@@ -777,12 +810,13 @@ func (r *ValidatorRegistry) SeedFromObservedProducers(pubs []crypto.ValidatorPub
 		key := pub.Hex()
 		if _, exists := r.validators[key]; !exists {
 			r.validators[key] = &ValidatorEntry{
-				PubKey:          pub,
-				StakeNAPR:       MinStakeNAPR,
-				Status:          ValidatorActive,
-				ActivationEpoch: 0,
-				Seeded:          true,
-				StakeGeneration: 1,
+				PubKey:                    pub,
+				StakeNAPR:                 MinStakeNAPR,
+				Status:                    ValidatorActive,
+				ActivationEpoch:           0,
+				Seeded:                    true,
+				StakeGeneration:           1,
+				StakeDepositIndexComplete: true,
 			}
 		}
 	}
@@ -959,7 +993,9 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyDeposit(pub.Hex(), pub, amount, height)
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	// ── v3: UTXO-backed deposit with one-time-key ownership proof (F-049) ────
 	case StakePayloadSizeV3:
@@ -1021,7 +1057,9 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyDeposit(pub.Hex(), pub, amount, height)
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	case StakePayloadSizeV4:
 		action, pub, amount, sig, burnTxHash, burnOutIdx, burnBlind, keyImage, proof, err := DecodeStakeExtraV4(tx.Extra)
@@ -1037,31 +1075,44 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyDeposit(pub.Hex(), pub, amount, height)
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	default:
 		return fmt.Errorf("registry: invalid stake extra length %d", len(tx.Extra))
 	}
 }
 
-// deepCopyValidators returns a deep copy of the validators map (including
-// each ValidatorEntry's UnbondingQueue slice) for transactional rollback.
+// deepCopyValidators returns a deep copy of the validators map, including
+// nested queue and collateral slices, for transactional rollback.
 // Caller must hold r.mu.
 func deepCopyValidators(src map[string]*ValidatorEntry) map[string]*ValidatorEntry {
 	dst := make(map[string]*ValidatorEntry, len(src))
 	for k, v := range src {
-		clone := *v // copy value fields
-		if v.PubKey != nil {
-			clone.PubKey = make(crypto.ValidatorPubKey, len(v.PubKey))
-			copy(clone.PubKey, v.PubKey)
-		}
-		if v.UnbondingQueue != nil {
-			clone.UnbondingQueue = make([]UnbondingEntry, len(v.UnbondingQueue))
-			copy(clone.UnbondingQueue, v.UnbondingQueue)
-		}
-		dst[k] = &clone
+		dst[k] = cloneValidatorEntry(v)
 	}
 	return dst
+}
+
+func cloneValidatorEntry(entry *ValidatorEntry) *ValidatorEntry {
+	if entry == nil {
+		return nil
+	}
+	clone := *entry
+	if entry.PubKey != nil {
+		clone.PubKey = make(crypto.ValidatorPubKey, len(entry.PubKey))
+		copy(clone.PubKey, entry.PubKey)
+	}
+	if entry.UnbondingQueue != nil {
+		clone.UnbondingQueue = make([]UnbondingEntry, len(entry.UnbondingQueue))
+		copy(clone.UnbondingQueue, entry.UnbondingQueue)
+	}
+	if entry.CollateralLots != nil {
+		clone.CollateralLots = make([]StakeCollateralLot, len(entry.CollateralLots))
+		copy(clone.CollateralLots, entry.CollateralLots)
+	}
+	return &clone
 }
 
 // applyOneTxLocked applies a single stake transaction to the registry and UTXO
@@ -1148,7 +1199,9 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 		}
 		// Apply registry deposit (r.mu already held — use internal helper directly).
 		key := pub.Hex()
-		if applyErr := r.applyDeposit(key, pub, amount, height); applyErr != nil {
+		if applyErr := r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		}); applyErr != nil {
 			// MarkStaked succeeded but registry update failed — unmark the UTXO.
 			r.utxos.UnmarkStaked(burnTxHash, burnOutIdx)
 			return nil, applyErr
@@ -1198,7 +1251,9 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 			return nil, fmt.Errorf("MarkStaked: %w", err)
 		}
 		key := pub.Hex()
-		if applyErr := r.applyDeposit(key, pub, amount, height); applyErr != nil {
+		if applyErr := r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		}); applyErr != nil {
 			r.utxos.UnmarkStaked(burnTxHash, burnOutIdx)
 			return nil, applyErr
 		}
@@ -1218,7 +1273,9 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 			return nil, fmt.Errorf("MarkStaked: %w", err)
 		}
 		key := pub.Hex()
-		if applyErr := r.applyDeposit(key, pub, amount, height); applyErr != nil {
+		if applyErr := r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		}); applyErr != nil {
 			r.utxos.UnmarkStaked(burnTxHash, burnOutIdx)
 			return nil, applyErr
 		}
@@ -1941,7 +1998,9 @@ func (r *ValidatorRegistry) replayOneTxLocked(tx Transaction, height uint64) err
 			r.utxos.MarkStakedKnown(burnTxHash, burnOutIdx, burnUTXO)
 		}
 		key := pub.Hex()
-		return r.applyDeposit(key, pub, amount, height)
+		return r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	case StakePayloadSizeV3:
 		// V3 replay: same as V2 — sig verified, UTXO existence NOT re-checked
@@ -1971,7 +2030,9 @@ func (r *ValidatorRegistry) replayOneTxLocked(tx Transaction, height uint64) err
 			r.utxos.MarkStakedKnown(burnTxHash, burnOutIdx, burnUTXO)
 		}
 		key := pub.Hex()
-		return r.applyDeposit(key, pub, amount, height)
+		return r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	case StakePayloadSizeV4:
 		action, pub, amount, sig, burnTxHash, burnOutIdx, burnBlind, keyImage, proof, err := DecodeStakeExtraV4(tx.Extra)
@@ -1986,7 +2047,9 @@ func (r *ValidatorRegistry) replayOneTxLocked(tx Transaction, height uint64) err
 		if r.utxos != nil {
 			r.utxos.MarkStakedKnown(burnTxHash, burnOutIdx, burnUTXO)
 		}
-		return r.applyDeposit(pub.Hex(), pub, amount, height)
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+		})
 
 	default:
 		return fmt.Errorf("replay: invalid stake extra length %d at height %d", len(tx.Extra), height)
@@ -2006,7 +2069,49 @@ func (r *ValidatorRegistry) demoteSeededLocked() {
 	}
 }
 
+// applyDeposit applies a legacy deposit without a proven backing outpoint.
+// Such a replay makes the collateral index incomplete and blocks future
+// collateral-settlement migrations from treating aggregate stake as funds.
 func (r *ValidatorRegistry) applyDeposit(key string, pub crypto.ValidatorPubKey, amount, height uint64) error {
+	if err := r.applyDepositRegistryState(key, pub, amount, height); err != nil {
+		return err
+	}
+	r.validators[key].StakeDepositIndexComplete = false
+	return nil
+}
+
+// applyDepositWithCollateralLocked records a deposit only after its backing
+// UTXO has been validated and marked staked. Caller holds r.mu.
+func (r *ValidatorRegistry) applyDepositWithCollateralLocked(
+	key string,
+	pub crypto.ValidatorPubKey,
+	amount, height uint64,
+	lot StakeCollateralLot,
+) error {
+	if lot.TxHash == (crypto.Hash32{}) || lot.Amount != amount || lot.DepositHeight != height {
+		return fmt.Errorf("registry: invalid stake collateral lot")
+	}
+	existing, existed := r.validators[key]
+	wasSeeded := existed && existing.Seeded
+	for _, entry := range r.validators {
+		for _, prior := range entry.CollateralLots {
+			if prior.TxHash == lot.TxHash && prior.OutputIndex == lot.OutputIndex {
+				return fmt.Errorf("registry: stake collateral outpoint already indexed")
+			}
+		}
+	}
+	if err := r.applyDepositRegistryState(key, pub, amount, height); err != nil {
+		return err
+	}
+	entry := r.validators[key]
+	entry.CollateralLots = append(entry.CollateralLots, lot)
+	if !existed || wasSeeded {
+		entry.StakeDepositIndexComplete = true
+	}
+	return nil
+}
+
+func (r *ValidatorRegistry) applyDepositRegistryState(key string, pub crypto.ValidatorPubKey, amount, height uint64) error {
 	// Use dynamic minimum stake (DST) if oracle price has been set, otherwise
 	// fall back to the static MinStakeNAPR constant.
 	effectiveMin := r.dynamicMinNAPR
@@ -2042,6 +2147,7 @@ func (r *ValidatorRegistry) applyDeposit(key string, pub crypto.ValidatorPubKey,
 				existing.Seeded = false
 				existing.UnbondEndBlock = 0
 				existing.UnbondingQueue = nil
+				existing.CollateralLots = nil
 				existing.StakeGeneration++
 				if existing.StakeGeneration == 0 {
 					existing.StakeGeneration = 1
@@ -2086,9 +2192,20 @@ func (r *ValidatorRegistry) applyWithdraw(key string, height uint64) error {
 	if entry.Status == ValidatorUnbonding || entry.Status == ValidatorExited {
 		return fmt.Errorf("validator already unbonding or exited")
 	}
+	endBlock, err := checkedUnbondEndBlock(height, UnbondingBlocks)
+	if err != nil {
+		return fmt.Errorf("full withdrawal: %w", err)
+	}
 	entry.Status = ValidatorUnbonding
-	entry.UnbondEndBlock = height + UnbondingBlocks
+	entry.UnbondEndBlock = endBlock
 	return nil
+}
+
+func checkedUnbondEndBlock(height, delay uint64) (uint64, error) {
+	if height > math.MaxUint64-delay {
+		return 0, fmt.Errorf("unbonding end height overflows uint64")
+	}
+	return height + delay, nil
 }
 
 // applyPartialWithdraw reduces the validator's stake by amount and queues it for
@@ -2120,11 +2237,15 @@ func (r *ValidatorRegistry) applyPartialWithdraw(key string, amount, height uint
 			float64(remaining)/float64(BaseUnitsPerAPR),
 			float64(effectiveMin)/float64(BaseUnitsPerAPR))
 	}
+	endBlock, err := checkedUnbondEndBlock(height, PartialUnbondingBlocks)
+	if err != nil {
+		return fmt.Errorf("partial withdrawal: %w", err)
+	}
 
 	entry.StakeNAPR = remaining
 	entry.UnbondingQueue = append(entry.UnbondingQueue, UnbondingEntry{
 		Amount:   amount,
-		EndBlock: height + PartialUnbondingBlocks,
+		EndBlock: endBlock,
 	})
 	return nil
 }
@@ -2141,7 +2262,8 @@ func (r *ValidatorRegistry) UpdateEpoch(height uint64) []crypto.ValidatorPubKey 
 	deterministicTies := r.securityHardeningActivationHeight > 0 &&
 		height >= r.securityHardeningActivationHeight
 
-	// 1. Release fully-unbonded validators and clean up completed partial unbonding entries
+	// 1. Mark fully-unbonded validators exited and clean up matured legacy queue metadata.
+	// This legacy transition does not release the backing UTXOs.
 	for _, e := range r.validators {
 		if e.Status == ValidatorUnbonding && height >= e.UnbondEndBlock {
 			e.Status = ValidatorExited
@@ -2153,7 +2275,8 @@ func (r *ValidatorRegistry) UpdateEpoch(height uint64) []crypto.ValidatorPubKey 
 				if height < ub.EndBlock {
 					active = append(active, ub)
 				}
-				// entries past EndBlock are released (dropped silently — funds unlocked)
+				// Matured legacy entries are dropped from metadata only. The backing
+				// UTXOs remain staked until a versioned settlement transition exists.
 			}
 			e.UnbondingQueue = active
 		}
@@ -2281,7 +2404,7 @@ func (r *ValidatorRegistry) GetEntry(pub crypto.ValidatorPubKey) (ValidatorEntry
 	if !ok {
 		return ValidatorEntry{}, false
 	}
-	return *e, true
+	return *cloneValidatorEntry(e), true
 }
 
 // AllEntries returns a snapshot of all validator entries sorted by stake.
@@ -2290,7 +2413,7 @@ func (r *ValidatorRegistry) AllEntries() []ValidatorEntry {
 	defer r.mu.RUnlock()
 	out := make([]ValidatorEntry, 0, len(r.validators))
 	for _, e := range r.validators {
-		out = append(out, *e)
+		out = append(out, *cloneValidatorEntry(e))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].StakeNAPR > out[j].StakeNAPR

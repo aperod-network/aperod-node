@@ -1,9 +1,6 @@
 package api
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"fmt"
 
 	"github.com/aperod/aperod/core"
@@ -64,14 +61,9 @@ func (s *Server) canonicalBlockID(block *core.Block) (crypto.Hash32, bool, error
 		}
 	}
 
-	if currentHash == indexedHash {
-		return indexedHash, true, nil
-	}
 	authority := s.identitySignatureAuthority(block.Header.ValidatorPub, height)
-	for _, candidate := range historicalHeaderHashCandidates(block.Header) {
-		if candidate == indexedHash && authority.Verify(indexedHash, block.Header.Signature) {
-			return indexedHash, true, nil
-		}
+	if block.Header.MatchesCanonicalIndexHash(indexedHash, authority) {
+		return indexedHash, true, nil
 	}
 	return crypto.Hash32{}, true, fmt.Errorf("block header at height %d does not match its canonical index", height)
 }
@@ -118,38 +110,9 @@ func (s *Server) canonicalPrunedBlockID(block *store.StoredBlock) (crypto.Hash32
 	return indexedHash, nil
 }
 
-func historicalHeaderHashCandidates(header core.BlockHeader) []crypto.Hash32 {
-	return []crypto.Hash32{
-		historicalHeaderHash(header, false, false),
-		historicalHeaderHash(header, true, false),
-		historicalHeaderHash(header, false, true),
-	}
-}
-
 // historicalHeaderHash is used only to render already-indexed historical
 // records. It mirrors the pre-field header encodings and must never be used to
 // admit blocks into consensus.
 func historicalHeaderHash(header core.BlockHeader, includeOraclePrice, includeBaseFee bool) crypto.Hash32 {
-	var encoded bytes.Buffer
-	var u64 [8]byte
-	binary.LittleEndian.PutUint64(u64[:], header.Height)
-	encoded.Write(u64[:])
-	encoded.Write(header.PrevHash[:])
-	encoded.Write(header.MerkleRoot[:])
-	binary.LittleEndian.PutUint64(u64[:], uint64(header.Timestamp)) // #nosec G115 -- Canonical two's-complement signed timestamp bits; narrowing or rejecting negatives would change historical header identity.
-	encoded.Write(u64[:])
-	var u32 [4]byte
-	binary.LittleEndian.PutUint32(u32[:], header.Round)
-	encoded.Write(u32[:])
-	encoded.Write(header.ValidatorPub)
-	if includeOraclePrice {
-		binary.LittleEndian.PutUint64(u64[:], header.OraclePrice)
-		encoded.Write(u64[:])
-	}
-	if includeBaseFee {
-		binary.LittleEndian.PutUint64(u64[:], header.BaseFee)
-		encoded.Write(u64[:])
-	}
-	sum := sha256.Sum256(encoded.Bytes())
-	return crypto.Hash32(sum)
+	return core.HistoricalHeaderHash(header, includeOraclePrice, includeBaseFee)
 }

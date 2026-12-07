@@ -1034,7 +1034,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Start binds and serves. Blocks until server returns.
-// The full middleware chain is: CORS → RateLimit → routes.
+// The full middleware chain is: CORS → RateLimit → startup readiness → routes.
 func (s *Server) Start() error {
 	defer s.StopDailyAuditWorker()
 	stopWalletSnapshotJanitor := make(chan struct{})
@@ -1062,7 +1062,7 @@ func (s *Server) Start() error {
 		}
 	}()
 	cors := CORSConfig{AllowedOrigins: s.corsOrigins}
-	handler := cors.Middleware(s.rateLimiter.Middleware(s.mux))
+	handler := cors.Middleware(s.rateLimiter.Middleware(s.startupReadinessMiddleware(s.mux)))
 	srv := newAPHTTPServer(s.addr, handler)
 	s.log.Info("API server listening", "addr", s.addr)
 	return srv.ListenAndServe()

@@ -179,6 +179,9 @@ type Config struct {
 	// Zero disables it. The network must be pinned when it is enabled.
 	LPoDBeneficiaryActivationHeight uint64
 	LPoDBeneficiaryNetwork          string
+	// LPoDRecoveryActivationHeight independently activates full owner recovery.
+	// Zero disables the new transaction format, regardless of the address policy.
+	LPoDRecoveryActivationHeight uint64
 	// WitnessActivationHeight requires a signed full-witness commitment.
 	// Zero keeps legacy headers. Mainnet receives the compiled network boundary.
 	WitnessActivationHeight uint64
@@ -793,6 +796,7 @@ func (e *Engine) SetTxVerifier(v *core.TxVerifier, utxos *core.UTXOSet) {
 	if v != nil {
 		v.SetSecurityHardeningActivationHeight(e.cfg.SecurityHardeningActivationHeight)
 		v.SetLPoDBeneficiaryActivationHeight(e.cfg.LPoDBeneficiaryActivationHeight, e.cfg.LPoDBeneficiaryNetwork)
+		v.SetLPoDRecoveryActivationHeight(e.cfg.LPoDRecoveryActivationHeight, e.cfg.LPoDBeneficiaryNetwork)
 		v.SetWitnessActivationHeight(e.cfg.WitnessActivationHeight)
 		v.SetStakedCollateralRingExclusionActivationHeight(e.cfg.StakedCollateralRingExclusionActivationHeight)
 		dailyPositionHeight := e.cfg.LPoDDailyUpgradeHeight
@@ -2494,8 +2498,9 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 		block.Header.Height, block.Header.Round,
 		block.Header.ValidatorPub, hash, block.Header.Signature,
 	); ev != nil {
-		e.log.Error("SLASHING: double-sign detected", "evidence", ev.String())
-		return fmt.Errorf("double-sign: %s", ev.String())
+		e.log.Warn("rejected conflicting signed-block candidate; slashability not established",
+			"candidate", ev.String())
+		return fmt.Errorf("conflicting block signature candidate (not slash evidence): %s", ev.String())
 	}
 
 	// Timejacking guard: only reject blocks whose timestamp is more than
@@ -2532,97 +2537,11 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 			block.Header.Height, skewNs/1_000_000, maxClockSkewNs/1_000_000)
 	}
 
-	// A candidate must extend the current canonical tip by exactly one height
-	// and one round.  Do this before accepting its proposer or recording
-	// slashing evidence, so stale/future blocks cannot influence either path.
-	tip := e.chain.Tip()
-	if tip == nil {
-		return fmt.Errorf("no genesis block")
-	}
-	if tip.Header.Height == math.MaxUint64 || block.Header.Height != tip.Header.Height+1 {
-		return fmt.Errorf("block height %d doesn't extend tip %d",
-			block.Header.Height, tip.Header.Height)
-	}
-	if tip.Header.Round == math.MaxUint32 || block.Header.Round != tip.Header.Round+1 {
-		return fmt.Errorf("block round %d doesn't extend tip round %d",
-			block.Header.Round, tip.Header.Round)
-	}
-
-	// Check proposer is a known validator
-	if !e.isKnownValidator(block.Header.ValidatorPub) {
-		return fmt.Errorf("block from unknown validator %s", block.Header.ValidatorPub.ID())
-	}
-
-	// Proposer-slot check: only the scheduled proposer may produce this round's block.
-	// Without this any known validator could front-run the legitimate proposer,
-	// capture all block rewards, and censor transactions.
-	if expected := e.proposerAt(block.Header.Round); expected != nil {
-		if !expected.Equals(block.Header.ValidatorPub) {
-			return fmt.Errorf("block round %d: producer %s is not the scheduled proposer %s",
-				block.Header.Round, block.Header.ValidatorPub.ID(), expected.ID())
-		}
-	}
-
-	// Oracle price sanity check: reject blocks whose embedded price deviates
-	// too far from our local oracle reading (BFT oracle enforcement).
-	if err := e.checkOraclePriceDeviation(block); err != nil {
-		return fmt.Errorf("oracle price check failed: %w", err)
-	}
-
-	// Block-level key-image uniqueness check: detect duplicate key images
-	// across ALL transactions in the block before touching the UTXO set.
-	// TxVerifier.VerifyTx only catches duplicates within a single transaction;
-	// two separate txs in the same block can both reuse the same key image and
-	// each pass per-tx verification. This check closes that gap.
-	if err := blockKeyImageCheck(block); err != nil {
-		return fmt.Errorf("block key-image check failed: %w", err)
-	}
-
-	// Coinbase policy: at most one coinbase per block, at index 0.
-	// This closes the free-mint attack: a block produced by a malicious or
-	// compromised proposer that includes multiple zero-input transactions
-	// (each creating new UTXOs) is rejected before any UTXO state is applied.
-	if err := e.validateCoinbasePolicy(block); err != nil {
-		return fmt.Errorf("block %d: coinbase policy violation: %w", block.Header.Height, err)
-	}
-	if err := e.validateBlockEconomics(block); err != nil {
-		return fmt.Errorf("block %d: fee policy violation: %w", block.Header.Height, err)
-	}
-	if err := e.validateRingCTV4Activation(block); err != nil {
-		return fmt.Errorf("block %d: RingCT activation policy violation: %w", block.Header.Height, err)
-	}
-
-	// Pre-acceptance stake transaction validation: ordered, stateful dry-run of
-	// all stake txs before UTXO state is applied or the block is inserted.
-	// TxVerifier.VerifyBlock skips stake txs (no ring-sig inputs), so this is
-	// the only place where signature, UTXO existence, commitment correctness,
-	// duplicate-burn-UTXO within the block, and stateful registry checks (min
-	// stake, cap, unbonding state, top-up overflow) are enforced for incoming
-	// blocks.  A failing check rejects the block before any state mutation.
-	if e.cfg.Registry != nil {
-		if err := e.cfg.Registry.ValidateBlockStakeTxs(block.Txs, block.Header.Height); err != nil {
-			return fmt.Errorf("block %d: stake validation failed: %w", block.Header.Height, err)
-		}
-	}
-
-	// Full cryptographic transaction verification: ring sigs, range proofs,
-	// Pedersen commitment balance, and double-spend against historical UTXO set.
-	// This MUST run before UTXO application and chain insertion.
-	//
-	// Fail-closed: a nil verifier is a misconfiguration, not an optional path.
-	// Accepting blocks without verification would silently allow inflation and
-	// forged-signature attacks — reject rather than warn-and-continue.
-	if e.txVerifier == nil {
-		return fmt.Errorf("tx verifier not configured: refusing to accept block %d without cryptographic verification",
-			block.Header.Height)
-	}
-	if err := e.verifyBlockWithSales(block); err != nil {
-		return fmt.Errorf("tx crypto verification failed: %w", err)
-	}
-
-	preparedAVM, err := e.prepareAVMBlock(block)
+	// Share deterministic preflight with isolated branch validation. No UTXO,
+	// registry or canonical state may be applied before all these gates pass.
+	preparedAVM, err := e.prepareCandidateAtTip(block)
 	if err != nil {
-		return fmt.Errorf("block %d: AVM execution failed: %w", block.Header.Height, err)
+		return err
 	}
 
 	// Apply UTXO outputs BEFORE stake application and chain insertion.
@@ -3182,7 +3101,7 @@ func (e *Engine) checkVoteConflictLocked(vote FinalizeMsg) error {
 			return fmt.Errorf("finality: persist vote equivocation evidence: %w", err)
 		}
 	}
-	e.log.Error("SLASHING: finality vote double-sign detected",
+	e.log.Warn("FINALITY: height-bound vote equivocation rejected; no monetary slash applied",
 		"height", vote.Height,
 		"validator", vote.ValidatorPub.ID(),
 		"hash1", fmt.Sprintf("%x", prior.hash[:]),
@@ -3280,7 +3199,7 @@ func (e *Engine) persistCandidateEquivocationLocked(vote FinalizeMsg, prior vote
 			"height", vote.Height, "err", err)
 		return
 	}
-	e.log.Error("SLASHING: height-bound finality equivocation evidence recorded",
+	e.log.Warn("FINALITY: non-canonical vote equivocation candidate stored; no monetary slash applied",
 		"height", vote.Height,
 		"validator", vote.ValidatorPub.ID(),
 		"hash1", fmt.Sprintf("%x", prior.hash[:]),

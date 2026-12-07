@@ -41,7 +41,7 @@ func lpodWalletProjection(c *store.LPoDCheckpoint, address crypto.Address) ([]lp
 	rows := make([]lpodWalletPosition, 0)
 	var reserved uint64
 	for id, p := range c.Positions {
-		if p.Deposit.Beneficiary != address {
+		if p.Deposit.Beneficiary != address && (p.RecoveryBeneficiary == "" || p.RecoveryBeneficiary != address) {
 			continue
 		}
 		principalTotal, err := store.LPoDPositionPrincipal(p)
@@ -69,7 +69,7 @@ func lpodWalletProjection(c *store.LPoDCheckpoint, address crypto.Address) ([]lp
 			PendingDue: strconv.FormatUint(p.PendingDue, 10), NextPayoutNS: strconv.FormatInt(p.NextPayoutNS, 10),
 			TopUpCount:  len(p.TopUps),
 			DepositJSON: string(action), RouteHeight: strconv.FormatUint(p.RouteHeight, 10), AutoReturned: p.AutoReturned,
-			Beneficiary: string(p.Deposit.Beneficiary),
+			Beneficiary: string(store.LPoDEffectiveBeneficiary(p)),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
@@ -104,7 +104,7 @@ func lpodVaultProjection(c *store.LPoDCheckpoint, vault crypto.Point32) ([]lpodW
 			Returned: strconv.FormatUint(p.Withdrawn, 10), Due: strconv.FormatUint(p.Due, 10),
 			PendingDue: strconv.FormatUint(p.PendingDue, 10), NextPayoutNS: strconv.FormatInt(p.NextPayoutNS, 10),
 			TopUpCount: len(p.TopUps), Nonce: strconv.FormatUint(p.Nonce, 10), DepositJSON: string(action), RouteHeight: strconv.FormatUint(p.RouteHeight, 10),
-			AutoReturned: p.AutoReturned, Beneficiary: string(p.Deposit.Beneficiary)})
+			AutoReturned: p.AutoReturned, Beneficiary: string(store.LPoDEffectiveBeneficiary(p))})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	return rows, total, nil

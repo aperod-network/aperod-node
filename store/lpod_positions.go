@@ -35,16 +35,19 @@ type LPoDValidatorStake struct {
 
 // LPoDPosition tracks a signed deposit and its checkpoint-bound lifecycle state.
 type LPoDPosition struct {
-	Deposit      core.LPoDPositionAction   `json:"deposit"`
-	Nonce        uint64                    `json:"nonce"`
-	UnlockHeight uint64                    `json:"unlock_height"` // full exit's canonical height; not a guardian timelock
-	Returned     bool                      `json:"returned"`
-	Due          uint64                    `json:"due_napro,string"`
-	APRCarry     uint64                    `json:"apr_carry,string"`
-	Withdrawn    uint64                    `json:"withdrawn_napro,string"`
-	TopUps       []core.LPoDPositionAction `json:"top_ups,omitempty"`
-	PendingDue   uint64                    `json:"pending_due_napro,string,omitempty"`
-	NextPayoutNS int64                     `json:"next_payout_ns,omitempty"`
+	Deposit core.LPoDPositionAction `json:"deposit"`
+	// RecoveryBeneficiary is set only by a signed, full version-15 withdrawal.
+	// The original deposit remains byte-for-byte immutable.
+	RecoveryBeneficiary crypto.Address            `json:"recovery_beneficiary,omitempty"`
+	Nonce               uint64                    `json:"nonce"`
+	UnlockHeight        uint64                    `json:"unlock_height"` // full exit's canonical height; not a guardian timelock
+	Returned            bool                      `json:"returned"`
+	Due                 uint64                    `json:"due_napro,string"`
+	APRCarry            uint64                    `json:"apr_carry,string"`
+	Withdrawn           uint64                    `json:"withdrawn_napro,string"`
+	TopUps              []core.LPoDPositionAction `json:"top_ups,omitempty"`
+	PendingDue          uint64                    `json:"pending_due_napro,string,omitempty"`
+	NextPayoutNS        int64                     `json:"next_payout_ns,omitempty"`
 	// EffectiveVault is set only after a consensus-driven reassignment. The
 	// original signed Deposit.Vault remains immutable so the owner's existing
 	// withdrawal authorization continues to verify.
@@ -171,6 +174,15 @@ func lpodAdd(a, b uint64) (uint64, error) {
 
 func lpodPositionID(a core.LPoDPositionAction) string { return hex.EncodeToString(a.PositionID[:]) }
 func lpodVaultID(a core.LPoDPositionAction) string    { return hex.EncodeToString(a.Vault[:]) }
+
+// LPoDEffectiveBeneficiary selects the destination of future payments only.
+// Previously paid outputs and their ownership are never rewritten.
+func LPoDEffectiveBeneficiary(p LPoDPosition) crypto.Address {
+	if p.RecoveryBeneficiary != "" {
+		return p.RecoveryBeneficiary
+	}
+	return p.Deposit.Beneficiary
+}
 
 // LPoDEffectiveVault returns the current accounting destination without
 // changing the immutable validator identity signed into the deposit.
@@ -408,6 +420,14 @@ func (c *LPoDCheckpoint) validatePositions() error {
 		principal, err := LPoDPositionPrincipal(p)
 		if err != nil {
 			return err
+		}
+		if p.RecoveryBeneficiary != "" {
+			if !p.Returned || p.Nonce == 0 {
+				return fmt.Errorf("lpod: recovery must close the original position")
+			}
+			if err := core.ValidateLPoDRecoveryRecipient(p.Deposit, p.RecoveryBeneficiary); err != nil {
+				return err
+			}
 		}
 		if id != lpodPositionID(p.Deposit) || p.Deposit.Action != core.LPoDDeposit || p.Deposit.Nonce != 0 ||
 			p.Deposit.WithdrawAmount != 0 || p.Deposit.Amount == 0 || p.Withdrawn > principal ||
@@ -694,6 +714,13 @@ func (d *DB) positionTransition(before *LPoDCheckpoint, height uint64, r *LPoDSe
 			amount, err := LPoDWithdrawalAmount(p, *a)
 			if err != nil {
 				return nil, nil, nil, err
+			}
+			if tx.Version == core.TxVersionLPoDRecovery {
+				recovery, err := core.DecodeLPoDRecoveryExtra(tx.Extra)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				p.RecoveryBeneficiary = recovery.Beneficiary
 			}
 			p.Nonce++
 			p.Withdrawn += amount
@@ -1090,7 +1117,7 @@ func (d *DB) PayoutLPoD(height uint64, r *LPoDSettlement, after *LPoDCheckpoint,
 				return core.Transaction{}, err
 			}
 		}
-		if err := add(p.Deposit.Beneficiary, n); err != nil {
+		if err := add(LPoDEffectiveBeneficiary(p), n); err != nil {
 			return core.Transaction{}, err
 		}
 	}

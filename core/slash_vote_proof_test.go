@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"reflect"
 	"sort"
@@ -16,7 +17,9 @@ func signSlashProofForTest(t testing.TB, private crypto.ValidatorPrivKey, p *Sla
 		hash      crypto.Hash32
 		signature *[64]byte
 	}{{p.BlockHash1, &p.Signature1}, {p.BlockHash2, &p.Signature2}} {
-		message, err := crypto.ChainBoundFinalityVoteMessage(p.Genesis, p.Height, vote.hash)
+		message, err := crypto.RoundBoundFinalityVoteMessage(
+			p.Genesis, p.Height, p.Round, p.Phase, vote.hash,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,6 +51,7 @@ func slashProofFixture(t testing.TB) (crypto.ValidatorPrivKey, SlashVoteProof, S
 	}
 	p := SlashVoteProof{
 		Genesis: crypto.HashStr("mainnet-genesis"), Height: header.Height,
+		Round: header.Round, Phase: crypto.FinalityVotePhaseCommit,
 		BlockHash1: header.Hash(), BlockHash2: second.Hash(),
 	}
 	copy(p.Validator[:], public)
@@ -55,6 +59,12 @@ func slashProofFixture(t testing.TB) (crypto.ValidatorPrivKey, SlashVoteProof, S
 	context := SlashVoteContext{
 		Genesis: p.Genesis, ActivationHeight: 100, InclusionHeight: 101,
 		CanonicalHeader: header, Committee: []crypto.ValidatorPubKey{public},
+		ValidateConflictingCandidate: func(height uint64, round uint32, hash crypto.Hash32) error {
+			if height != header.Height || round != header.Round || hash != second.Hash() {
+				return fmt.Errorf("unexpected conflicting candidate")
+			}
+			return nil
+		},
 	}
 	if _, err := VerifySlashVoteProof(p, context); err != nil {
 		t.Fatalf("valid cryptographic control failed: %v", err)
@@ -77,7 +87,7 @@ func TestSlashVoteProofCanonicalEncodingAndNoAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != original || len(raw) != 265 {
+	if p != original || len(raw) != SlashVoteProofSize {
 		t.Fatal("encoder mutated input or changed the binary contract")
 	}
 	decoded, err := DecodeSlashVoteProof(raw)
@@ -94,7 +104,7 @@ func TestSlashVoteProofCanonicalEncodingAndNoAliases(t *testing.T) {
 	}
 	owned := verified.Evidence()
 	owned.Signature1[0] ^= 1
-	raw[105] ^= 1
+	raw[slashProofSignature1Offset] ^= 1
 	if verified.Evidence() != p.canonical() {
 		t.Fatal("authenticated proof aliases mutable caller memory")
 	}
@@ -140,8 +150,8 @@ func TestSlashVoteProofEveryByteMutationRejects(t *testing.T) {
 		t.Fatal("accepted trailing data")
 	}
 	reversed := append([]byte(nil), raw...)
-	copy(reversed[73:169], raw[169:265])
-	copy(reversed[169:265], raw[73:169])
+	copy(reversed[slashProofBlock1Offset:slashProofBlock2Offset], raw[slashProofBlock2Offset:])
+	copy(reversed[slashProofBlock2Offset:], raw[slashProofBlock1Offset:slashProofSignature2Offset])
 	if _, err := DecodeSlashVoteProof(reversed); err == nil {
 		t.Fatal("accepted noncanonical vote order")
 	}
@@ -160,6 +170,7 @@ func TestSlashVoteProofTrustedContextBoundaries(t *testing.T) {
 		{"future", func(c *SlashVoteContext) { c.InclusionHeight = p.Height - 1 }},
 		{"expired", func(c *SlashVoteContext) { c.InclusionHeight = p.Height + SlashVoteProofWindow + 1 }},
 		{"wrong-anchor-height", func(c *SlashVoteContext) { c.CanonicalHeader.Height++ }},
+		{"wrong-anchor-round", func(c *SlashVoteContext) { c.CanonicalHeader.Round++ }},
 		{"wrong-anchor-hash", func(c *SlashVoteContext) { c.CanonicalHeader.Timestamp += 2 }},
 		{"empty-committee", func(c *SlashVoteContext) { c.Committee = nil }},
 		{"duplicate-committee", func(c *SlashVoteContext) { c.Committee = append(c.Committee, p.Validator[:]) }},
@@ -194,6 +205,12 @@ func TestSlashVoteProofTrustedContextBoundaries(t *testing.T) {
 
 func TestSlashVoteProofCandidatesAndOldSignaturesCannotSlash(t *testing.T) {
 	private, p, context := slashProofFixture(t)
+	candidateValidationCalls := 0
+	guardedContext := context
+	guardedContext.ValidateConflictingCandidate = func(height uint64, round uint32, hash crypto.Hash32) error {
+		candidateValidationCalls++
+		return context.ValidateConflictingCandidate(height, round, hash)
+	}
 	for _, version := range []uint8{crypto.FinalityVoteVersionLegacy, crypto.FinalityVoteVersionHeightBound} {
 		old := p
 		signature1, err := private.Sign(crypto.FinalityVoteMessage(version, p.Height, p.BlockHash1))
@@ -206,8 +223,27 @@ func TestSlashVoteProofCandidatesAndOldSignaturesCannotSlash(t *testing.T) {
 		}
 		copy(old.Signature1[:], signature1)
 		copy(old.Signature2[:], signature2)
-		rejectSlashProof(t, old, context)
+		rejectSlashProof(t, old, guardedContext)
+		if candidateValidationCalls != 0 {
+			t.Fatal("invalid vote signatures triggered expensive candidate validation")
+		}
 	}
+	chainBound := p
+	for _, vote := range []struct {
+		hash      crypto.Hash32
+		signature *[64]byte
+	}{{p.BlockHash1, &chainBound.Signature1}, {p.BlockHash2, &chainBound.Signature2}} {
+		message, err := crypto.ChainBoundFinalityVoteMessage(p.Genesis, p.Height, vote.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature, err := private.Sign(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(vote.signature[:], signature)
+	}
+	rejectSlashProof(t, chainBound, context)
 	headersOnly := p
 	signature1, err := private.Sign(p.BlockHash1)
 	if err != nil {
@@ -231,6 +267,20 @@ func TestSlashVoteProofCandidatesAndOldSignaturesCannotSlash(t *testing.T) {
 	duplicate := p
 	duplicate.BlockHash2, duplicate.Signature2 = p.BlockHash1, p.Signature1
 	rejectSlashProof(t, duplicate, context)
+	otherRound := p
+	otherRound.Round++
+	rejectSlashProof(t, otherRound, context)
+	otherPhase := p
+	otherPhase.Phase = crypto.FinalityVotePhasePrepare
+	rejectSlashProof(t, otherPhase, context)
+	invalidCandidate := context
+	invalidCandidate.ValidateConflictingCandidate = func(uint64, uint32, crypto.Hash32) error {
+		return fmt.Errorf("candidate failed historical consensus validation")
+	}
+	rejectSlashProof(t, p, invalidCandidate)
+	missingCandidateValidation := context
+	missingCandidateValidation.ValidateConflictingCandidate = nil
+	rejectSlashProof(t, p, missingCandidateValidation)
 }
 
 func TestSlashVoteProofReplayIDDoesNotDependOnPair(t *testing.T) {
@@ -242,7 +292,14 @@ func TestSlashVoteProofReplayIDDoesNotDependOnPair(t *testing.T) {
 	third := p
 	third.BlockHash2 = crypto.HashStr("third-conflicting-block")
 	signSlashProofForTest(t, private, &third)
-	thirdVerified, err := VerifySlashVoteProof(third, context)
+	thirdContext := context
+	thirdContext.ValidateConflictingCandidate = func(height uint64, round uint32, hash crypto.Hash32) error {
+		if height != third.Height || round != third.Round || hash != third.BlockHash2 {
+			return fmt.Errorf("unexpected third candidate")
+		}
+		return nil
+	}
+	thirdVerified, err := VerifySlashVoteProof(third, thirdContext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +312,32 @@ func TestSlashVoteProofReplayIDDoesNotDependOnPair(t *testing.T) {
 	}
 	if first.EventID() != thirdVerified.EventID() || first.EventID() != swappedVerified.EventID() {
 		t.Fatal("one offense generated multiple replay-fence identities")
+	}
+	otherRound := p
+	otherRoundHeader := context.CanonicalHeader
+	otherRoundHeader.Round++
+	if err := otherRoundHeader.Sign(private); err != nil {
+		t.Fatal(err)
+	}
+	otherRound.Round = otherRoundHeader.Round
+	otherRound.BlockHash1 = otherRoundHeader.Hash()
+	otherRound.BlockHash2 = crypto.HashStr("round-specific-conflicting-block")
+	signSlashProofForTest(t, private, &otherRound)
+	otherRoundContext := context
+	otherRoundContext.CanonicalHeader = otherRoundHeader
+	otherRoundContext.ValidateConflictingCandidate = func(height uint64, round uint32, hash crypto.Hash32) error {
+		if height != otherRoundHeader.Height || round != otherRoundHeader.Round ||
+			hash != otherRound.BlockHash2 {
+			return fmt.Errorf("unexpected conflicting candidate")
+		}
+		return nil
+	}
+	otherRoundVerified, err := VerifySlashVoteProof(otherRound, otherRoundContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.EventID() == otherRoundVerified.EventID() {
+		t.Fatal("a distinct round was collapsed into the same offense identity")
 	}
 }
 
@@ -290,6 +373,12 @@ func TestSlashVoteProofAuthorityRotationAndHistoricalHeight(t *testing.T) {
 		c.ActivationHeight, c.InclusionHeight = 1, height+1
 		c.CanonicalHeader.Height = height
 		earlier.BlockHash1 = c.CanonicalHeader.Hash()
+		c.ValidateConflictingCandidate = func(candidateHeight uint64, round uint32, hash crypto.Hash32) error {
+			if candidateHeight != earlier.Height || round != earlier.Round || hash != earlier.BlockHash2 {
+				return fmt.Errorf("unexpected historical conflicting candidate")
+			}
+			return nil
+		}
 		if height < fork.Height {
 			signSlashProofForTest(t, private, &earlier)
 		} else {
@@ -315,6 +404,12 @@ func TestSlashVoteProofNoOverflowAtMaximumHeight(t *testing.T) {
 	context.CanonicalHeader.Height = p.Height
 	p.BlockHash1 = context.CanonicalHeader.Hash()
 	context.ActivationHeight, context.InclusionHeight = p.Height, math.MaxUint64
+	context.ValidateConflictingCandidate = func(height uint64, round uint32, hash crypto.Hash32) error {
+		if height != p.Height || round != p.Round || hash != p.BlockHash2 {
+			return fmt.Errorf("unexpected maximum-height conflicting candidate")
+		}
+		return nil
+	}
 	signSlashProofForTest(t, private, &p)
 	if _, err := VerifySlashVoteProof(p, context); err != nil {
 		t.Fatal(err)

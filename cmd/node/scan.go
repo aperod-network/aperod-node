@@ -4,6 +4,7 @@ package main
 // and integration tests can call the same production code path.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -28,13 +29,225 @@ type startupScanResult struct {
 	TxTotal int64
 }
 
+type startupScanDB interface {
+	GetRawBlockByHeight(height uint64) ([]byte, error)
+	PutTxIdx(txHash crypto.Hash32, height uint64, txIdx int) error
+	PutUTXO(txHash crypto.Hash32, outIdx uint32, u *store.StoredUTXO) error
+	MarkKeyImageSpent(ki crypto.KeyImage) error
+	PutStakeBlockHeight(height uint64) error
+	LoadActiveUTXOCount(tipHashHex string) (int, bool, error)
+	LoadTxIdxCompleteHeight() (uint64, bool, error)
+	StoreActiveUTXOCount(tipHashHex string, n int) error
+	StoreTxIdxCompleteHeight(height uint64) error
+	StoreTxTotal(total int64) error
+}
+
+type startupIndexCompletionDB interface {
+	EnsureRingMemberIndex() error
+	GetBlockHashByHeight(height uint64) (crypto.Hash32, error)
+	StoreStartupIndexCompletionAtTip(height uint64, hash crypto.Hash32) error
+}
+
+type startupStakeBlockIndexDB interface {
+	IterStakeBlockHeights(func(uint64) error) error
+}
+
+type startupCanonicalBlockHashDB interface {
+	GetBlockHashByHeight(height uint64) (crypto.Hash32, error)
+}
+
+func loadStakeBlockHeights(db startupStakeBlockIndexDB, tipHeight uint64) ([]uint64, error) {
+	var heights []uint64
+	if err := db.IterStakeBlockHeights(func(height uint64) error {
+		if height > tipHeight {
+			return fmt.Errorf("stake-block index contains future height %d above tip %d", height, tipHeight)
+		}
+		if len(heights) > 0 && height <= heights[len(heights)-1] {
+			return fmt.Errorf("stake-block index is not strictly increasing at height %d", height)
+		}
+		heights = append(heights, height)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read stake-block index: %w", err)
+	}
+	return heights, nil
+}
+
+// replayStakeRegistryFromIndex reconstructs validator state from the complete
+// stake-block index plus every epoch boundary. The caller must establish that
+// the index was completed at the exact canonical tip before using this path.
+func replayStakeRegistryFromIndex(
+	db startupScanDB,
+	registry *core.ValidatorRegistry,
+	stakeBlockHeights []uint64,
+	tipHeight uint64,
+	log *slog.Logger,
+) error {
+	canonicalDB, ok := db.(startupCanonicalBlockHashDB)
+	if !ok {
+		return fmt.Errorf("stake-index replay requires canonical height-hash reads")
+	}
+	for i, height := range stakeBlockHeights {
+		if height > tipHeight || (i > 0 && height <= stakeBlockHeights[i-1]) {
+			return fmt.Errorf("stake-block index is not strictly increasing within tip at height %d", height)
+		}
+	}
+
+	replayStakeBlock := func(height uint64) error {
+		raw, fetchErr := db.GetRawBlockByHeight(height)
+		if fetchErr != nil {
+			return fmt.Errorf("indexed stake block %d is unavailable: %w", height, fetchErr)
+		}
+		if raw == nil {
+			return fmt.Errorf("indexed stake block %d is missing", height)
+		}
+		var block core.Block
+		if err := json.Unmarshal(raw, &block); err != nil {
+			return fmt.Errorf("decode indexed stake block %d: %w", height, err)
+		}
+		if block.Header.Height != height {
+			return fmt.Errorf("indexed stake block %d contains height %d", height, block.Header.Height)
+		}
+		indexedHash, err := canonicalDB.GetBlockHashByHeight(height)
+		if err != nil {
+			return fmt.Errorf("read canonical height index for stake block %d: %w", height, err)
+		}
+		authority := registry.SignatureAuthority(block.Header.ValidatorPub, height)
+		if !block.Header.MatchesCanonicalIndexHash(indexedHash, authority) {
+			return fmt.Errorf("indexed stake block %d does not match its canonical height hash", height)
+		}
+		hasStake := false
+		for _, tx := range block.Txs {
+			if tx.IsStake() {
+				hasStake = true
+				break
+			}
+		}
+		if !hasStake {
+			return fmt.Errorf("stake-block index height %d contains no stake transaction", height)
+		}
+		if err := registry.ReplayBlockStakeTxs(block.Txs, height); err != nil {
+			return fmt.Errorf("stake replay at height %d: %w", height, err)
+		}
+		return nil
+	}
+
+	stakeIndex := 0
+	nextEpochHeight := core.EpochLength
+	for {
+		hasStakeBlock := stakeIndex < len(stakeBlockHeights)
+		hasEpoch := nextEpochHeight != 0 && nextEpochHeight <= tipHeight
+		if !hasStakeBlock && !hasEpoch {
+			break
+		}
+		if hasStakeBlock && (!hasEpoch || stakeBlockHeights[stakeIndex] <= nextEpochHeight) {
+			height := stakeBlockHeights[stakeIndex]
+			if err := replayStakeBlock(height); err != nil {
+				return fmt.Errorf("stake-index replay: %w", err)
+			}
+			stakeIndex++
+			continue
+		}
+		registry.UpdateEpoch(nextEpochHeight)
+		if tipHeight-nextEpochHeight < core.EpochLength {
+			nextEpochHeight = 0
+		} else {
+			nextEpochHeight += core.EpochLength
+		}
+	}
+	log.Info("stake-index registry replay complete",
+		"tip_height", tipHeight,
+		"stake_blocks_replayed", len(stakeBlockHeights),
+	)
+	return nil
+}
+
+// rebuildRegistryFromCanonicalStakeIndex rejects registry contents restored
+// from old snapshots and reconstructs them from the exact-tip-complete index.
+// This is safe only because the caller supplies the genesis baseline and the
+// durable index marker must match the live canonical tip.
+func rebuildRegistryFromCanonicalStakeIndex(
+	db *store.DB,
+	registry *core.ValidatorRegistry,
+	genesisBaseline core.RegistrySnapshot,
+	dynamicMinNAPR uint64,
+	utxos *core.UTXOSet,
+	tipHeight uint64,
+	tipHash crypto.Hash32,
+	log *slog.Logger,
+) error {
+	completion, found, err := db.LoadStartupIndexCompletion()
+	if err != nil {
+		return fmt.Errorf("load startup index completion before registry replay: %w", err)
+	}
+	if !found || !completion.Matches(tipHeight, tipHash) {
+		return fmt.Errorf("registry replay requires startup indexes complete at the exact canonical tip")
+	}
+	indexedTip, err := db.GetBlockHashByHeight(tipHeight)
+	if err != nil || indexedTip != tipHash {
+		return fmt.Errorf("registry replay tip differs from canonical height index: %v", err)
+	}
+	heights, err := loadStakeBlockHeights(db, tipHeight)
+	if err != nil {
+		return err
+	}
+	genesisBaseline.DynamicMinNAPR = dynamicMinNAPR
+	registry.RestoreFromSnapshot(genesisBaseline)
+	registry.SetUTXOSet(utxos)
+	return replayStakeRegistryFromIndex(db, registry, heights, tipHeight, log)
+}
+
+// saveRegistryReplaySnapshot durably records a registry only after its replay
+// marker still matches the exact canonical tip. It is used to migrate snapshots
+// written before registry replay semantics were versioned.
+func saveRegistryReplaySnapshot(
+	dataDir string,
+	db *store.DB,
+	utxos *core.UTXOSet,
+	registry *core.ValidatorRegistry,
+	tipHeight uint64,
+	tipHash crypto.Hash32,
+	txTotal int64,
+) error {
+	completion, found, err := db.LoadStartupIndexCompletion()
+	if err != nil {
+		return fmt.Errorf("verify registry replay marker before snapshot save: %w", err)
+	}
+	if !found || !completion.Matches(tipHeight, tipHash) {
+		return fmt.Errorf("refusing registry replay snapshot without exact-tip completion marker")
+	}
+	indexedTip, err := db.GetBlockHashByHeight(tipHeight)
+	if err != nil || indexedTip != tipHash {
+		return fmt.Errorf("refusing registry replay snapshot for noncanonical tip: %v", err)
+	}
+	tipHashHex := fmt.Sprintf("%x", tipHash[:])
+	snap := startupSnapshot{
+		Version:               snapVersion,
+		TipHeight:             tipHeight,
+		TipHashHex:            tipHashHex,
+		TxTotal:               txTotal,
+		RegistryReplayVersion: startupRegistryReplayVersion,
+		IndexCompletion:       startupIndexCompletionProofForTip(db, tipHeight, tipHashHex),
+		SavedAt:               time.Now(),
+		UTXOs:                 utxos.TakeSnapshotView(),
+		Registry:              registry.TakeSnapshot(),
+	}
+	if snap.IndexCompletion == nil {
+		return fmt.Errorf("refusing registry replay snapshot without embedded index proof")
+	}
+	if err := saveStartupSnapshot(dataDir, snap); err != nil {
+		return fmt.Errorf("persist registry replay snapshot: %w", err)
+	}
+	return nil
+}
+
 // startupScanParams bundles every input required by runStartupScan.
 // All pointer fields must be non-nil.
 type startupScanParams struct {
 	DataDir     string
 	TipHeight   uint64
 	TipHashHex  string // hex-encoded tip block hash (for the post-scan snapshot)
-	DB          *store.DB
+	DB          startupScanDB
 	UTXOs       *core.UTXOSet
 	Registry    *core.ValidatorRegistry
 	KiFromIndex bool  // true when key images were pre-loaded from the DB index
@@ -94,6 +307,20 @@ type startupScanParams struct {
 	// GCHookInterval overrides the production cadence when GCHook is set.
 	// Zero preserves the production interval.
 	GCHookInterval uint64
+
+	// ForceFullScan disables all snapshot resume and index fast paths. It is
+	// required when rebuilding derived indexes after a missing or mismatched
+	// completion marker.
+	ForceFullScan bool
+	// RequireCompleteIndex additionally requires an exact, gap-free canonical
+	// replay from genesis and publishes the tip-bound completion marker only
+	// after the final snapshot and ring-member index are durable.
+	RequireCompleteIndex      bool
+	ExpectedGenesisHeaderHash crypto.Hash32
+	ExpectedGenesisIndexHash  crypto.Hash32
+	// IndexWriteHealthy reports failures from non-returning UTXO callbacks.
+	// A false result prevents the completion marker from being written.
+	IndexWriteHealthy func() bool
 }
 
 // runStartupScan performs the unified startup block scan:
@@ -111,6 +338,23 @@ type startupScanParams struct {
 func runStartupScan(p startupScanParams) (startupScanResult, error) {
 	const syncProgressInterval = uint64(1000)   // report every 1 000 blocks
 	const defaultGCUTXOInterval = uint64(50000) // force GC every 50 000 UTXOs processed
+	var completionDB startupIndexCompletionDB
+	if p.RequireCompleteIndex {
+		if !p.ForceFullScan || p.KiFromIndex || p.UTXOFromIndex || p.ResumeScanFrom != 0 {
+			return startupScanResult{}, fmt.Errorf("complete-index rebuild requires a forced full scan without seeded indexes")
+		}
+		if p.ExpectedGenesisHeaderHash == (crypto.Hash32{}) || p.ExpectedGenesisIndexHash == (crypto.Hash32{}) {
+			return startupScanResult{}, fmt.Errorf("complete-index rebuild requires signed genesis header and index hashes")
+		}
+		tipHash, err := hex.DecodeString(p.TipHashHex)
+		if err != nil || len(tipHash) != len(crypto.Hash32{}) {
+			return startupScanResult{}, fmt.Errorf("complete-index rebuild tip hash must be 32 bytes of hex")
+		}
+		completionDB, _ = p.DB.(startupIndexCompletionDB)
+		if completionDB == nil {
+			return startupScanResult{}, fmt.Errorf("complete-index rebuild database does not support completion markers")
+		}
+	}
 	gcUTXOInterval := defaultGCUTXOInterval
 	if p.GCHook != nil && p.GCHookInterval != 0 {
 		gcUTXOInterval = p.GCHookInterval
@@ -126,26 +370,8 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 			"stake_block_count", len(p.StakeBlockHeights),
 			"tip_height", p.TipHeight,
 		)
-		for _, h := range p.StakeBlockHeights {
-			if h > p.TipHeight {
-				break
-			}
-			raw, fetchErr := p.DB.GetRawBlockByHeight(h)
-			if fetchErr != nil || raw == nil {
-				p.Log.Warn("db-index fast path: stake block missing — skipped",
-					"height", h, "err", fetchErr)
-				continue
-			}
-			var b core.Block
-			if jsonErr := json.Unmarshal(raw, &b); jsonErr != nil {
-				p.Log.Warn("db-index fast path: stake block decode error — skipped",
-					"height", h, "err", jsonErr)
-				continue
-			}
-			if replayErr := p.Registry.ReplayBlockStakeTxs(b.Txs, b.Header.Height); replayErr != nil {
-				return startupScanResult{}, fmt.Errorf(
-					"db-index fast path: stake replay at height %d: %w", h, replayErr)
-			}
+		if err := replayStakeRegistryFromIndex(p.DB, p.Registry, p.StakeBlockHeights, p.TipHeight, p.Log); err != nil {
+			return startupScanResult{}, err
 		}
 		p.Log.Info("db-index fast path complete",
 			"tip_height", p.TipHeight,
@@ -154,13 +380,17 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 		)
 		// Save a tip snapshot so the next restart uses the snapshot path.
 		snapToSave := startupSnapshot{
-			Version:    snapVersion,
-			TipHeight:  p.TipHeight,
-			TipHashHex: p.TipHashHex,
-			TxTotal:    p.InitTxTotal,
-			SavedAt:    time.Now(),
-			UTXOs:      p.UTXOs.TakeSnapshotView(),
-			Registry:   p.Registry.TakeSnapshot(),
+			Version:               snapVersion,
+			TipHeight:             p.TipHeight,
+			TipHashHex:            p.TipHashHex,
+			TxTotal:               p.InitTxTotal,
+			RegistryReplayVersion: startupRegistryReplayVersion,
+			SavedAt:               time.Now(),
+			UTXOs:                 p.UTXOs.TakeSnapshotView(),
+			Registry:              p.Registry.TakeSnapshot(),
+		}
+		if db, ok := p.DB.(*store.DB); ok {
+			snapToSave.IndexCompletion = startupIndexCompletionProofForTip(db, p.TipHeight, p.TipHashHex)
 		}
 		if p.SnapshotWg != nil {
 			p.SnapshotWg.Add(1)
@@ -195,7 +425,11 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 	// from it means we only need to replay blocks since that checkpoint.
 	scanFrom := uint64(1)
 	txTotal := p.InitTxTotal
-	if p.ResumeScanFrom > 0 {
+	if p.ForceFullScan {
+		scanFrom = 0
+		p.Log.Info("complete-index rebuild: ignoring snapshots and scanning from genesis",
+			"tip_height", p.TipHeight)
+	} else if p.ResumeScanFrom > 0 {
 		// Caller pre-seeded UTXOSet + key-image set from a rescue snapshot.
 		// Start the block loop immediately after that snapshot's tip height.
 		// Skip findLatestSnapshot: the rescue snapshot IS the checkpoint.
@@ -307,7 +541,21 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 	// checkpoint-resume run and the pre-checkpoint prefix was not previously
 	// indexed), we must NOT advance the marker to TipHeight — doing so would
 	// make the background backfill goroutine skip the unindexed prefix.
-	existingTxIdxComplete, _, _ := p.DB.LoadTxIdxCompleteHeight()
+	existingTxIdxComplete, txIdxMarkerFound, txIdxMarkerErr := p.DB.LoadTxIdxCompleteHeight()
+	if p.RequireCompleteIndex {
+		if txIdxMarkerErr != nil {
+			return startupScanResult{}, fmt.Errorf(
+				"complete-index rebuild: read transaction-index completion marker: %w", txIdxMarkerErr)
+		}
+		if txIdxMarkerFound {
+			return startupScanResult{}, fmt.Errorf(
+				"complete-index rebuild requires transaction-index completion to be invalidated first")
+		}
+	}
+	if txIdxMarkerErr != nil {
+		existingTxIdxComplete = 0
+		txIdxMarkerFound = false
+	}
 
 	// txIdxHighWater is the highest block height for which we have confirmed
 	// that all blocks from the coverage base through that height have their
@@ -342,6 +590,12 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 	// during this scan.  Used below to seed the registry when the partial snapshot
 	// pre-dates registry snapshotting and no stake txs appear in the scanned range.
 	observedProducers := make(map[string]crypto.ValidatorPubKey)
+	var expectedTipHash, previousCanonicalIndexHash crypto.Hash32
+	var previousCanonicalParentHashes [4]crypto.Hash32
+	if p.RequireCompleteIndex {
+		decodedTipHash, _ := hex.DecodeString(p.TipHashHex)
+		copy(expectedTipHash[:], decodedTipHash)
+	}
 
 	for h := scanFrom; h <= p.TipHeight; h++ {
 		if p.SetSyncProgress != nil && h%syncProgressInterval == 0 {
@@ -350,6 +604,11 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 
 		raw, fetchErr := p.DB.GetRawBlockByHeight(h)
 		if fetchErr != nil || raw == nil {
+			if p.RequireCompleteIndex {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: canonical block %d is missing or unreadable: %v",
+					h, fetchErr)
+			}
 			missingBlockCount++
 			p.Log.Error("startup scan: block missing from store — skipping height",
 				"height", h,
@@ -377,6 +636,48 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 					"node cannot start safely; repair the store and restart",
 				h, parseErr)
 		}
+		if p.RequireCompleteIndex {
+			if b.Header.Height != h {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: height index %d contains block height %d", h, b.Header.Height)
+			}
+			indexedHash, hashErr := completionDB.GetBlockHashByHeight(h)
+			if hashErr != nil {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: read canonical height index at %d: %w", h, hashErr)
+			}
+			authority := p.Registry.SignatureAuthority(b.Header.ValidatorPub, h)
+			if !b.Header.MatchesCanonicalIndexHash(indexedHash, authority) {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: block body is not authenticated by canonical index at height %d", h)
+			}
+			if h == 0 {
+				if b.Header.PrevHash != (crypto.Hash32{}) ||
+					b.Hash() != p.ExpectedGenesisHeaderHash ||
+					indexedHash != p.ExpectedGenesisIndexHash {
+					return startupScanResult{}, fmt.Errorf(
+						"complete-index rebuild: stored genesis does not match configured chain identity")
+				}
+			} else {
+				parentMatches := false
+				for _, parentHash := range previousCanonicalParentHashes {
+					if b.Header.PrevHash == parentHash {
+						parentMatches = true
+						break
+					}
+				}
+				if !parentMatches {
+					return startupScanResult{}, fmt.Errorf(
+						"complete-index rebuild: canonical parent mismatch at height %d", h)
+				}
+			}
+			if h == p.TipHeight && indexedHash != expectedTipHash {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: final canonical index hash at height %d does not match stored tip", h)
+			}
+			previousCanonicalIndexHash = indexedHash
+			previousCanonicalParentHashes = core.CanonicalParentHashCandidates(b.Header)
+		}
 
 		// Track block producer pubkeys so we can seed the registry later if
 		// the scanned range contained no stake transactions (e.g. a relay node
@@ -399,7 +700,7 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 		// pool (Phase 2 privacy) would never be rebuilt.  Replay the block
 		// via the pass-2-only path instead — the blocks are canonical and
 		// were fully validated when first accepted.
-		if p.KiFromIndex {
+		if p.RequireCompleteIndex || p.KiFromIndex {
 			p.UTXOs.ReplayBlockKnownSpends(&b)
 		} else if applyErr := p.UTXOs.ApplyBlock(&b); applyErr != nil {
 			return startupScanResult{}, fmt.Errorf(
@@ -412,11 +713,18 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 		// PutTxIdx is written alongside PutUTXO.  Errors from PutTxIdx
 		// are tracked: a write failure stops the high-water mark from
 		// advancing so the marker never claims coverage past an unwritten
-		// t/ entry.  PutUTXO errors are non-fatal as before.
+		// t/ entry.  UTXO persistence is required for later reconciliation and
+		// restart recovery, so a failed write aborts startup before a snapshot
+		// can certify the partially-indexed state.
 		txIdxBlockOK := txIdxContiguous // false already when prefix has a gap
 		for txPos, tx := range b.Txs {
 			txHash := tx.Hash()
 			if putErr := p.DB.PutTxIdx(txHash, h, txPos); putErr != nil {
+				if p.RequireCompleteIndex {
+					return startupScanResult{}, fmt.Errorf(
+						"complete-index rebuild: persist transaction index at block %d tx[%d]: %w",
+						h, txPos, putErr)
+				}
 				// Log once per block (txIdxContiguous guards repeated logs).
 				if txIdxContiguous {
 					p.Log.Warn("startup scan: PutTxIdx failed — t/ coverage stops here",
@@ -436,7 +744,11 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 					BlockHeight:    b.Header.Height,
 					ProtocolLocked: tx.IsGuardianFund(),
 				}
-				_ = p.DB.PutUTXO(txHash, uint32(i), su)
+				if putErr := p.DB.PutUTXO(txHash, uint32(i), su); putErr != nil {
+					return startupScanResult{}, fmt.Errorf(
+						"startup scan: persist UTXO at block %d tx[%d] output[%d]: %w",
+						h, txPos, i, putErr)
+				}
 				utxoCount++
 				if utxoCount%gcUTXOInterval == 0 {
 					if p.GCHook != nil {
@@ -459,7 +771,11 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 				for _, inp := range tx.Inputs {
 					p.UTXOs.MarkSpent(inp.KeyImage)
 					kiCount++
-					_ = p.DB.MarkKeyImageSpent(inp.KeyImage)
+					if err := p.DB.MarkKeyImageSpent(inp.KeyImage); err != nil {
+						return startupScanResult{}, fmt.Errorf(
+							"startup scan: persist key image at block %d tx[%d]: %w",
+							h, txIdx, err)
+					}
 				}
 				if tx.IsStake() && len(tx.Extra) == core.StakePayloadSizeV4 {
 					_, _, _, _, _, _, _, keyImage, _, decodeErr := core.DecodeStakeExtraV4(tx.Extra)
@@ -495,12 +811,21 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 			}
 			// Backfill the sb/ index so future fast-path restarts know
 			// which blocks to replay for stake reconstruction.
-			_ = p.DB.PutStakeBlockHeight(h)
+			if err := p.DB.PutStakeBlockHeight(h); err != nil {
+				return startupScanResult{}, fmt.Errorf(
+					"startup scan: persist stake-block index at height %d: %w",
+					h, err)
+			}
 			blocksWithStake++
+		}
+		// Match the live consensus transition order: canonical block stake
+		// operations are replayed first, then the epoch state is advanced.
+		if b.Header.Height > 0 && b.Header.Height%core.EpochLength == 0 {
+			p.Registry.UpdateEpoch(b.Header.Height)
 		}
 
 		// Intermediate checkpoint every 50 K blocks (goroutine to avoid stalling).
-		if h%checkpointInterval == 0 && h < p.TipHeight {
+		if !p.RequireCompleteIndex && h%checkpointInterval == 0 && h < p.TipHeight {
 			cpTxTotal := txTotal
 			if !p.KiFromIndex {
 				cpTxTotal = txCount
@@ -544,8 +869,12 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 	// [existingTxIdxComplete+1 .. txIdxHighWater] have confirmed t/ entries.
 	// Only write the marker when we actually made forward progress so we do
 	// not corrupt a valid existing marker on a no-op scan.
-	if txIdxHighWater > existingTxIdxComplete {
+	if txIdxHighWater > existingTxIdxComplete || (p.RequireCompleteIndex && !txIdxMarkerFound) {
 		if markErr := p.DB.StoreTxIdxCompleteHeight(txIdxHighWater); markErr != nil {
+			if p.RequireCompleteIndex {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: save transaction-index completion marker: %w", markErr)
+			}
 			p.Log.Warn("failed to persist txidx_complete_height after scan",
 				"err", markErr)
 		} else {
@@ -570,6 +899,10 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 
 	if !p.KiFromIndex {
 		if err := p.DB.StoreTxTotal(txCount); err != nil {
+			if p.RequireCompleteIndex {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: persist transaction total: %w", err)
+			}
 			p.Log.Warn("failed to persist tx total after block scan", "err", err)
 		}
 		txTotal = txCount
@@ -579,6 +912,23 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 			"total_txs_counted", txCount,
 			"utxos_processed", utxoCount,
 		)
+	}
+	if p.RequireCompleteIndex {
+		if previousCanonicalIndexHash != expectedTipHash {
+			return startupScanResult{}, fmt.Errorf(
+				"complete-index rebuild did not reach the stored canonical tip")
+		}
+		if !txIdxContiguous || txIdxHighWater != p.TipHeight {
+			return startupScanResult{}, fmt.Errorf(
+				"complete-index rebuild did not complete transaction-index coverage through tip")
+		}
+		if p.IndexWriteHealthy != nil && !p.IndexWriteHealthy() {
+			return startupScanResult{}, fmt.Errorf(
+				"complete-index rebuild stopped because a spent-UTXO index callback failed")
+		}
+		if err := completionDB.EnsureRingMemberIndex(); err != nil {
+			return startupScanResult{}, fmt.Errorf("complete-index rebuild: finish ring-member index: %w", err)
+		}
 	}
 
 	// Scan instrumentation.
@@ -646,6 +996,35 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 			SavedAt:    time.Now(),
 			UTXOs:      p.UTXOs.TakeSnapshotView(),
 			Registry:   p.Registry.TakeSnapshot(),
+		}
+		if p.RequireCompleteIndex {
+			snapToSave.RegistryReplayVersion = startupRegistryReplayVersion
+			snapToSave.IndexCompletion = &startupIndexCompletionProof{
+				Version:   store.StartupIndexCompletionVersion,
+				TipHeight: p.TipHeight,
+				TipHash:   p.TipHashHex,
+			}
+			activeCount := len(snapToSave.UTXOs.ActiveUTXOs)
+			if err := saveStartupSnapshot(p.DataDir, snapToSave); err != nil {
+				return startupScanResult{}, fmt.Errorf("complete-index rebuild: save final snapshot: %w", err)
+			}
+			if err := p.DB.StoreActiveUTXOCount(snapToSave.TipHashHex, activeCount); err != nil {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: save final active UTXO count: %w", err)
+			}
+			tipHashBytes, _ := hex.DecodeString(p.TipHashHex)
+			var tipHash crypto.Hash32
+			copy(tipHash[:], tipHashBytes)
+			if err := completionDB.StoreStartupIndexCompletionAtTip(p.TipHeight, tipHash); err != nil {
+				return startupScanResult{}, fmt.Errorf(
+					"complete-index rebuild: publish completion marker: %w", err)
+			}
+			// Keep legacy and previous snapshots as recovery evidence. Pruning
+			// migration inputs is a separate retention action after the rebuilt
+			// state has been independently verified.
+			p.Log.Info("complete-index rebuild certified at canonical tip",
+				"tip_height", p.TipHeight, "tip_hash", p.TipHashHex)
+			return startupScanResult{ScanFrom: scanFrom, TxTotal: txTotal}, nil
 		}
 		if p.SnapshotWg != nil {
 			p.SnapshotWg.Add(1)

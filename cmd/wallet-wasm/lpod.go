@@ -70,7 +70,7 @@ func signLPoD(r lpodSignRequest, keys *wallet.DerivedKeys, source *core.OwnedUTX
 		if err != nil || pub != source.OneTimePub {
 			return nil, fmt.Errorf("source ownership mismatch")
 		}
-	case "withdraw", "topup":
+	case "withdraw", "topup", "recover":
 		if len(r.DepositJSON) > 4096 || json.Unmarshal([]byte(r.DepositJSON), &a) != nil {
 			return nil, fmt.Errorf("invalid canonical deposit")
 		}
@@ -78,16 +78,25 @@ func signLPoD(r lpodSignRequest, keys *wallet.DerivedKeys, source *core.OwnedUTX
 		if err != nil {
 			return nil, err
 		}
-		if a.Action != core.LPoDDeposit || a.Nonce != 0 || a.Genesis != genesis || a.Beneficiary != address ||
+		if a.Action != core.LPoDDeposit || a.Nonce != 0 || a.Genesis != genesis ||
+			(r.Action != "recover" && a.Beneficiary != address) ||
 			a.Owner != keys.Keys.Spend.Public || a.PositionID != id ||
 			a.PositionID != core.LPoDPositionID(genesis, a.SourceTx, a.SourceIndex) {
 			return nil, fmt.Errorf("position ownership or chain mismatch")
+		}
+		if r.Action == "recover" {
+			if r.Withdraw != "0" {
+				return nil, fmt.Errorf("recovery requires a full withdrawal")
+			}
+			if err := core.ValidateLPoDRecoveryRecipient(a, address); err != nil {
+				return nil, err
+			}
 		}
 		nonce, err := strconv.ParseUint(r.Nonce, 10, 64)
 		if err != nil || nonce == ^uint64(0) {
 			return nil, fmt.Errorf("invalid current nonce")
 		}
-		if r.Action == "withdraw" {
+		if r.Action == "withdraw" || r.Action == "recover" {
 			amount, err := strconv.ParseUint(r.Withdraw, 10, 64)
 			if err != nil || amount > a.Amount {
 				return nil, fmt.Errorf("invalid withdrawal amount")
@@ -113,7 +122,7 @@ func signLPoD(r lpodSignRequest, keys *wallet.DerivedKeys, source *core.OwnedUTX
 			a.Blind = source.Blind
 		}
 		a.Nonce = nonce + 1
-		if r.Action == "withdraw" {
+		if r.Action == "withdraw" || r.Action == "recover" {
 			a.WithdrawAmount, err = strconv.ParseUint(r.Withdraw, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("invalid withdrawal amount")
@@ -121,6 +130,9 @@ func signLPoD(r lpodSignRequest, keys *wallet.DerivedKeys, source *core.OwnedUTX
 		}
 	default:
 		return nil, fmt.Errorf("invalid LPoD action")
+	}
+	if r.Action == "recover" {
+		return core.BuildLPoDRecoveryTx(a, address, keys.Keys.Spend.Private)
 	}
 	return core.BuildLPoDPositionTx(a, keys.Keys.Spend.Private, sourceKey)
 }

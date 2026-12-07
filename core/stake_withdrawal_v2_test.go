@@ -6,6 +6,7 @@ package core
 import (
 	"io"
 	"log/slog"
+	"math"
 	"testing"
 
 	"github.com/aperod/aperod/crypto"
@@ -96,6 +97,48 @@ func TestStakeWithdrawalV2ChainNonceExpiryRollbackAndRestart(t *testing.T) {
 	forged.Extra, _ = EncodeStakeWithdrawalExtraV2(a)
 	if err := reg.ValidateBlockStakeTxs([]Transaction{forged}, activation); err == nil {
 		t.Fatal("forged validator authorization accepted")
+	}
+}
+
+func TestStakeWithdrawalV2HeightOverflowRejectsWithoutMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action StakeAction
+		amount uint64
+		delay  uint64
+	}{
+		{name: "full", action: StakeWithdraw, delay: UnbondingBlocks},
+		{name: "partial", action: StakePartialWithdraw, amount: 1, delay: PartialUnbondingBlocks},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			priv, pub, err := crypto.GenerateValidatorKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			const stake = MinStakeNAPR + 2
+			genesis := crypto.HashBytes([]byte("stake-v2-unbond-height-overflow"))
+			const activation uint64 = 1
+			reg := NewValidatorRegistry()
+			reg.InitFromGenesis([]crypto.ValidatorPubKey{pub}, stake)
+			if err := reg.ConfigureStakeWithdrawalV2(genesis, activation); err != nil {
+				t.Fatal(err)
+			}
+
+			height := uint64(math.MaxUint64) - tc.delay + 1
+			tx := signedWithdrawalV2(t, priv, genesis, tc.action, tc.amount, 1, 1, stake, height)
+			if err := reg.ProcessStakeTx(tx, height); err == nil {
+				t.Fatal("withdrawal with overflowing unlock height was accepted")
+			}
+			entry, ok := reg.GetEntry(pub)
+			if !ok {
+				t.Fatal("validator entry disappeared after rejected withdrawal")
+			}
+			if entry.StakeNAPR != stake || entry.StakeAuthNonce != 0 ||
+				entry.Status != ValidatorActive || entry.UnbondEndBlock != 0 ||
+				len(entry.UnbondingQueue) != 0 {
+				t.Fatalf("rejected withdrawal changed state: %+v", entry)
+			}
+		})
 	}
 }
 

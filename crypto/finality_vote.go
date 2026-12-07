@@ -12,6 +12,21 @@ const (
 	// FinalityVoteVersionChainBound is reserved for a coordinated future fork.
 	// Existing version selectors and engines do not enable it automatically.
 	FinalityVoteVersionChainBound uint8 = 3
+	// FinalityVoteVersionRoundBound is reserved for a future coordinated
+	// consensus migration. It binds finality evidence to a chain, height, round,
+	// and explicit vote phase; current engines do not accept it.
+	FinalityVoteVersionRoundBound uint8 = 4
+)
+
+// FinalityVotePhase identifies the consensus phase covered by a round-bound
+// finality signature. These values are consensus wire data.
+type FinalityVotePhase uint8
+
+// FinalityVotePhasePrepare and FinalityVotePhaseCommit identify the phase
+// covered by a round-bound finality signature.
+const (
+	FinalityVotePhasePrepare FinalityVotePhase = 1
+	FinalityVotePhaseCommit  FinalityVotePhase = 2
 )
 
 // FinalityVoteVersionAt selects the signature format, not a block validation
@@ -63,6 +78,60 @@ func VerifyChainBoundFinalityVote(genesis Hash32, height uint64, blockHash Hash3
 	}
 	if !authority.Verify(message, signature) {
 		return fmt.Errorf("finality v3: invalid signature")
+	}
+	return nil
+}
+
+// RoundBoundFinalityVoteMessage returns the reserved v4 digest. It binds the
+// chain, height, proposer round, vote phase, and block hash so evidence from a
+// different round or phase cannot be replayed as equivocation proof.
+func RoundBoundFinalityVoteMessage(
+	genesis Hash32,
+	height uint64,
+	round uint32,
+	phase FinalityVotePhase,
+	blockHash Hash32,
+) (Hash32, error) {
+	if genesis == (Hash32{}) || height == 0 || blockHash == (Hash32{}) {
+		return Hash32{}, fmt.Errorf("finality v4: nonzero genesis, height and block hash required")
+	}
+	if phase != FinalityVotePhasePrepare && phase != FinalityVotePhaseCommit {
+		return Hash32{}, fmt.Errorf("finality v4: unsupported vote phase %d", phase)
+	}
+	var heightBytes [8]byte
+	var roundBytes [4]byte
+	binary.BigEndian.PutUint64(heightBytes[:], height)
+	binary.BigEndian.PutUint32(roundBytes[:], round)
+	return HashBytes(
+		[]byte("aperod/finalize/v4"),
+		genesis[:],
+		heightBytes[:],
+		roundBytes[:],
+		[]byte{byte(phase)},
+		blockHash[:],
+	), nil
+}
+
+// VerifyRoundBoundFinalityVote verifies a reserved v4 vote with a strict
+// validator key. This helper does not activate v4 in consensus.
+func VerifyRoundBoundFinalityVote(
+	genesis Hash32,
+	height uint64,
+	round uint32,
+	phase FinalityVotePhase,
+	blockHash Hash32,
+	authority ValidatorPubKey,
+	signature []byte,
+) error {
+	message, err := RoundBoundFinalityVoteMessage(genesis, height, round, phase, blockHash)
+	if err != nil {
+		return err
+	}
+	if err := ValidateValidatorPublicKey(authority); err != nil {
+		return err
+	}
+	if !authority.Verify(message, signature) {
+		return fmt.Errorf("finality v4: invalid signature")
 	}
 	return nil
 }
