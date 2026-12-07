@@ -2704,6 +2704,12 @@ func run() error {
 				if err := preflightStartupIndexReset(db, tipHeight); err != nil {
 					return fmt.Errorf("cannot rebuild startup indexes without clearing existing index state: %w", err)
 				}
+				if err := preflightStartupIndexSource(
+					db, tipHeight, tipHash, expectedGenesisHeaderHash, expectedGenesisIndexHash,
+					registry.SignatureAuthority,
+				); err != nil {
+					return fmt.Errorf("cannot authenticate startup rebuild source without clearing existing index state: %w", err)
+				}
 				if err := db.ResetStartupDerivedIndexes(); err != nil {
 					return fmt.Errorf("invalidate and clear incomplete startup indexes: %w", err)
 				}
