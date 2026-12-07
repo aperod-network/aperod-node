@@ -110,11 +110,6 @@ func (s *Server) canonicalPrunedBlockID(block *store.StoredBlock) (crypto.Hash32
 	return indexedHash, nil
 }
 
-func historicalHeaderHashCandidates(header core.BlockHeader) []crypto.Hash32 {
-	candidates := core.HistoricalHeaderHashCandidates(header)
-	return candidates[:]
-}
-
 // historicalHeaderHash is used only to render already-indexed historical
 // records. It mirrors the pre-field header encodings and must never be used to
 // admit blocks into consensus.

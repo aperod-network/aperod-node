@@ -13,6 +13,8 @@ import (
 	"github.com/syndtr/goleveldb/leveldb/util"
 )
 
+// StartupIndexCompletionVersion is the on-disk encoding version for the
+// startup-index completion marker.
 const (
 	StartupIndexCompletionVersion     uint32 = 1
 	startupIndexCompletionKey                = "startup/index-completion"
