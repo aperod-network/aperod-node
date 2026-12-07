@@ -306,6 +306,7 @@
     "cmd/node/startup_index_completion_test.go",
     "cmd/node/startup_index_preflight.go",
     "cmd/node/startup_index_preflight_test.go",
+    "cmd/node/startup_index_source_test.go",
     "cmd/node/startup_integrity_test.go",
     "cmd/node/startup_key_validation_test.go",
     "cmd/node/utxo_index_fastpath_test.go",
