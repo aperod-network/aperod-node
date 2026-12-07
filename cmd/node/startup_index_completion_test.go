@@ -30,6 +30,13 @@ type failTxIndexStartupDB struct {
 	failTotal  bool
 }
 
+func deferCloseStartupTestResource(t *testing.T, name string, closer interface{ Close() error }) {
+	t.Helper()
+	if err := closer.Close(); err != nil {
+		t.Errorf("close %s: %v", name, err)
+	}
+}
+
 func (db failTxIndexStartupDB) PutTxIdx(hash crypto.Hash32, height uint64, txIdx int) error {
 	if db.failPut {
 		return fmt.Errorf("injected transaction-index write failure")
@@ -166,7 +173,7 @@ func TestCompleteIndexScanAuthenticatesCanonicalIDsDistinctFromHeaderHashes(t *t
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 
 	private, public, err := crypto.GenerateValidatorKey()
 	if err != nil {
@@ -249,7 +256,7 @@ func TestCompleteIndexScanDoesNotCertifyTransactionIndexWriteFailure(t *testing.
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	blocks := buildIndexTestChain(t, 2)
 	genesis, tip := blocks[0], blocks[1]
 	tip.Txs = []core.Transaction{{Version: core.TxVersionBase}}
@@ -284,7 +291,7 @@ func TestCompleteIndexScanDoesNotCertifyTransactionIndexMarkerFailure(t *testing
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	blocks := buildIndexTestChain(t, 2)
 	genesis, tip := blocks[0], blocks[1]
 	tip.Txs = []core.Transaction{{Version: core.TxVersionBase}}
@@ -319,7 +326,7 @@ func TestCompleteIndexScanDoesNotCertifyTransactionTotalWriteFailure(t *testing.
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	blocks := buildIndexTestChain(t, 2)
 	genesis, tip := blocks[0], blocks[1]
 	for _, block := range []*core.Block{genesis, tip} {
@@ -431,7 +438,7 @@ func TestCompleteIndexMigrationIgnoresLegacySnapshotsAndRestartsFailClosed(t *te
 	if err != nil {
 		t.Fatalf("reopen before successful rebuild: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	if err := db.ResetStartupDerivedIndexes(); err != nil {
 		t.Fatalf("reset after restart: %v", err)
 	}
@@ -492,7 +499,7 @@ func TestCompleteIndexScanDoesNotCertifyCallbackFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	blocks := buildIndexTestChain(t, 2)
 	for height := range blocks {
 		if err := db.PutRawBlock(blocks[height].Hash(), uint64(height), mustMarshalBlock(t, blocks[height])); err != nil {
@@ -573,7 +580,7 @@ func TestCurrentMainnetCopyFailsClosedAcrossRestartAndRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open isolated chain copy: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	tipHash, tipHeight, err := db.GetTip()
 	if err != nil {
 		t.Fatalf("read copied chain tip: %v", err)
@@ -703,7 +710,7 @@ func TestCurrentMainnetCopyFailsClosedAcrossRestartAndRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen isolated clone after startup failure: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 	if completion, found, markerErr := db.LoadStartupIndexCompletion(); markerErr != nil || found {
 		t.Fatalf("restart trusted indexes after failed startup: found=%v completion=%+v err=%v",
 			found, completion, markerErr)
@@ -734,7 +741,7 @@ func TestCurrentMainnetCopyFailsClosedAcrossRestartAndRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open isolated progress receipt: %v", err)
 	}
-	defer progressFile.Close()
+	defer deferCloseStartupTestResource(t, "progress receipt", progressFile)
 	params := startupScanParams{
 		DataDir:                   dataDir,
 		TipHeight:                 tipHeight,
@@ -774,7 +781,7 @@ func TestCurrentMainnetCopyFailsClosedAcrossRestartAndRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen successfully rebuilt isolated copy: %v", err)
 	}
-	defer reopened.Close()
+	defer deferCloseStartupTestResource(t, "reopened database", reopened)
 	restartedMarker, found, err := reopened.LoadStartupIndexCompletion()
 	if err != nil || !found || !restartedMarker.Matches(tipHeight, tipHash) {
 		t.Fatalf("restart did not preserve exact tip-bound marker: found=%v completion=%+v err=%v",
