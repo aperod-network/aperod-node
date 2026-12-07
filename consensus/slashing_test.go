@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aperod/aperod/crypto"
@@ -57,22 +58,45 @@ func TestSlashing_DoubleSign(t *testing.T) {
 	}
 }
 
-func TestSlashing_DifferentSlots(t *testing.T) {
+func TestSlashing_DetectedConflictIsNotSlashEvidence(t *testing.T) {
+	sd := newSlashingDetector()
+	_, pub, _ := crypto.GenerateValidatorKey()
+	var accepted, candidate crypto.Hash32
+	accepted[0], candidate[0] = 0xA1, 0xB2
+	if ev := sd.RecordAcceptedBlock(9, 2, pub, accepted, []byte("accepted-signature")); ev != nil {
+		t.Fatalf("record accepted block: %s", ev.String())
+	}
+
+	observed := sd.DetectDoubleSign(9, 2, pub, candidate, []byte("candidate-signature"))
+	if observed == nil {
+		t.Fatal("conflicting signature candidate was not detected")
+	}
+	if text := observed.String(); !strings.Contains(text, "unverified") ||
+		strings.Contains(text, "DOUBLE-SIGN evidence") {
+		t.Fatalf("candidate was mislabeled as slash evidence: %q", text)
+	}
+	if observed.Hash1 != accepted || observed.Hash2 != candidate {
+		t.Fatalf("candidate conflict hashes = %x,%x", observed.Hash1, observed.Hash2)
+	}
+	if repeated := sd.DetectDoubleSign(9, 2, pub, candidate, []byte("candidate-signature")); repeated == nil {
+		t.Fatal("read-only candidate detection changed the accepted slot")
+	}
+}
+
+func TestSlashing_DifferentRoundsAreSeparateSlots(t *testing.T) {
 	sd := newSlashingDetector()
 	_, pub, _ := crypto.GenerateValidatorKey()
 	var h1, h2 crypto.Hash32
 	h1[0] = 0xAA
 	h2[0] = 0xBB
 
-	// Same height, different rounds is also a double-sign: validators must
-	// not make competing proposals for one height.
 	sd.RecordAcceptedBlock(3, 0, pub, h1, []byte("sig1"))
 	ev := sd.DetectDoubleSign(3, 1, pub, h2, []byte("sig2"))
-	if ev == nil {
-		t.Fatal("different rounds at one height should trigger double-sign evidence")
+	if ev != nil {
+		t.Fatalf("a later-round proposal is not same-slot equivocation: %s", ev.String())
 	}
-	if ev.Round1 != 0 || ev.Round2 != 1 {
-		t.Errorf("evidence rounds = %d,%d, want 0,1", ev.Round1, ev.Round2)
+	if ev := sd.RecordAcceptedBlock(3, 1, pub, h2, []byte("sig2")); ev != nil {
+		t.Fatalf("recording a separate round produced evidence: %s", ev.String())
 	}
 }
 

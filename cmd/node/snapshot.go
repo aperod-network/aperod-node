@@ -99,12 +99,25 @@ const snapVersion = 2
 // first-boot migration but never written by this binary.
 const snapVersionLegacy = 1
 
+// startupRegistryReplayVersion is bumped when stake-block/epoch replay semantics
+// change. Snapshots without this value may still supply UTXOs, but their
+// Registry is rebuilt from the exact-tip-complete stake index before use.
+const startupRegistryReplayVersion uint32 = 1
+
 // startupSnapshot is the on-disk format for the UTXOSet + registry snapshot.
 type startupSnapshot struct {
 	Version    int    `json:"v"`
 	TipHeight  uint64 `json:"tip_height"`
 	TipHashHex string `json:"tip_hash"`
 	TxTotal    int64  `json:"tx_total"`
+	// RegistryReplayVersion attests that Registry was produced by the current
+	// canonical stake-block and epoch replay semantics. A missing/old value does
+	// not invalidate UTXOs, but requires registry reconstruction before use.
+	RegistryReplayVersion uint32 `json:"registry_replay_version,omitempty"`
+	// IndexCompletion is written only after a complete canonical block replay
+	// and is accepted only when LevelDB carries the same tip-bound marker.
+	// Legacy snapshots omit it and are never trusted for the index fast path.
+	IndexCompletion *startupIndexCompletionProof `json:"index_completion,omitempty"`
 	// SavedAt records the wall-clock time when this snapshot was written.
 	// Used at startup to determine whether the snapshot falls within the OOM
 	// window (i.e., was saved close enough to an unclean shutdown that the
@@ -113,6 +126,26 @@ type startupSnapshot struct {
 	SavedAt  time.Time             `json:"saved_at,omitempty"`
 	UTXOs    core.UTXOSnapshot     `json:"utxos"`
 	Registry core.RegistrySnapshot `json:"registry"`
+}
+
+func startupSnapshotHasCurrentRegistryReplay(snap startupSnapshot) bool {
+	return snap.RegistryReplayVersion == startupRegistryReplayVersion
+}
+
+type startupIndexCompletionProof struct {
+	Version   uint32 `json:"version"`
+	TipHeight uint64 `json:"tip_height"`
+	TipHash   string `json:"tip_hash"`
+}
+
+func startupSnapshotHasExactIndexProof(snap startupSnapshot, height uint64, hashHex string) bool {
+	proof := snap.IndexCompletion
+	return proof != nil &&
+		proof.Version == 1 &&
+		proof.TipHeight == snap.TipHeight &&
+		strings.EqualFold(proof.TipHash, snap.TipHashHex) &&
+		snap.TipHeight == height &&
+		strings.EqualFold(snap.TipHashHex, hashHex)
 }
 
 // ── Clean-shutdown marker ─────────────────────────────────────────────────────
@@ -868,6 +901,32 @@ func tryLoadStartupSnapshot(dataDir string, tipHeight uint64, tipHashHex string,
 		logSnapshotStartupReason(err, tipHeight, log)
 	}
 	return snap, isRelaxed, err
+}
+
+// tryLoadStartupSnapshotWithIndexProof is the only snapshot entry point for
+// startup's index fast path. Legacy v1/v2 files remain readable for diagnostics
+// and migration, but they cannot restore state unless both their embedded proof
+// and the caller's durable LevelDB marker match the exact canonical tip.
+func tryLoadStartupSnapshotWithIndexProof(
+	dataDir string,
+	tipHeight uint64,
+	tipHashHex string,
+	completionAtTip bool,
+	log *slog.Logger,
+) (*startupSnapshot, bool, error) {
+	if !completionAtTip {
+		return nil, false, os.ErrNotExist
+	}
+	snap, relaxed, err := tryLoadStartupSnapshot(dataDir, tipHeight, tipHashHex, log)
+	if err != nil {
+		return nil, false, err
+	}
+	if !startupSnapshotHasExactIndexProof(*snap, tipHeight, tipHashHex) {
+		log.Warn("startup snapshot ignored because its index proof does not match the durable canonical-tip marker",
+			"snapshot_height", snap.TipHeight, "tip_height", tipHeight)
+		return nil, false, os.ErrNotExist
+	}
+	return snap, relaxed, nil
 }
 
 // logSnapshotStartupReason emits the appropriate structured log entry explaining

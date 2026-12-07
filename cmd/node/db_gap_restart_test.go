@@ -930,6 +930,9 @@ func TestCheckSnapshotCommandRejectsCorruption(t *testing.T) {
 	dir := t.TempDir()
 	db, blocks := buildChainWithGap(t, dir, int(tipHeight), 999)
 	tipHashHex := fmt.Sprintf("%x", blocks[tipHeight].Hash())
+	if err := db.StoreStartupIndexCompletionAtTip(tipHeight, blocks[tipHeight].Hash()); err != nil {
+		t.Fatalf("store completion marker: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store before subprocess: %v", err)
 	}
@@ -972,7 +975,10 @@ func TestCheckSnapshotCommandRejectsCorruption(t *testing.T) {
 func TestCheckSnapshotCommandRejectsRelaxedMismatchedBackup(t *testing.T) {
 	const tipHeight = uint64(3)
 	dir := t.TempDir()
-	db, _ := buildChainWithGap(t, dir, int(tipHeight), 999)
+	db, blocks := buildChainWithGap(t, dir, int(tipHeight), 999)
+	if err := db.StoreStartupIndexCompletionAtTip(tipHeight, blocks[tipHeight].Hash()); err != nil {
+		t.Fatalf("store completion marker: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store before subprocess: %v", err)
 	}
@@ -1014,7 +1020,7 @@ func TestCheckSnapshotCommandRejectsRelaxedMismatchedBackup(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
 		t.Fatalf("--check-snapshot error = %v, want non-zero exit status", err)
 	}
-	for _, want := range []string{"check-snapshot: snapshot validation failed", "relaxed hash recovery"} {
+	for _, want := range []string{"check-snapshot: snapshot validation failed", "file does not exist"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("stderr missing %q:\n%s", want, stderr.String())
 		}
@@ -1027,7 +1033,10 @@ func TestCheckSnapshotCommandRejectsRelaxedMismatchedBackup(t *testing.T) {
 func TestCheckSnapshotCommandRejectsAbsentSnapshot(t *testing.T) {
 	const tipHeight = uint64(3)
 	dir := t.TempDir()
-	db, _ := buildChainWithGap(t, dir, int(tipHeight), 999)
+	db, blocks := buildChainWithGap(t, dir, int(tipHeight), 999)
+	if err := db.StoreStartupIndexCompletionAtTip(tipHeight, blocks[tipHeight].Hash()); err != nil {
+		t.Fatalf("store completion marker: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store before subprocess: %v", err)
 	}
@@ -1097,6 +1106,9 @@ func TestCheckSnapshotCommandLeavesStaleTmpFileUntouched(t *testing.T) {
 	dir := t.TempDir()
 	db, blocks := buildChainWithGap(t, dir, int(tipHeight), 999)
 	tipHashHex := fmt.Sprintf("%x", blocks[tipHeight].Hash())
+	if err := db.StoreStartupIndexCompletionAtTip(tipHeight, blocks[tipHeight].Hash()); err != nil {
+		t.Fatalf("store completion marker: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store before subprocess: %v", err)
 	}
@@ -1104,6 +1116,11 @@ func TestCheckSnapshotCommandLeavesStaleTmpFileUntouched(t *testing.T) {
 		Version:    snapVersion,
 		TipHeight:  tipHeight,
 		TipHashHex: tipHashHex,
+		IndexCompletion: &startupIndexCompletionProof{
+			Version:   store.StartupIndexCompletionVersion,
+			TipHeight: tipHeight,
+			TipHash:   tipHashHex,
+		},
 	}); err != nil {
 		t.Fatalf("write valid snapshot: %v", err)
 	}

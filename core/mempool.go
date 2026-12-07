@@ -735,6 +735,18 @@ func (m *Mempool) validateLPoDBeneficiary(tx *Transaction) error {
 	if !tx.IsLPoDPosition() {
 		return nil
 	}
+	if tx.Version == TxVersionLPoDRecovery {
+		recovery, err := DecodeLPoDRecoveryExtra(tx.Extra)
+		if err != nil {
+			return fmt.Errorf("mempool: invalid lpod recovery: %w", err)
+		}
+		if err := validateLPoDBeneficiaryWallet(LPoDPositionAction{
+			Action: LPoDDeposit, Beneficiary: recovery.Beneficiary, Owner: recovery.Withdrawal.Owner,
+		}, m.cfg.Network); err != nil {
+			return fmt.Errorf("mempool: lpod recovery beneficiary admission: %w", err)
+		}
+		return nil
+	}
 	var action LPoDPositionAction
 	if err := json.Unmarshal(tx.Extra, &action); err != nil {
 		return fmt.Errorf("mempool: invalid lpod action: %w", err)

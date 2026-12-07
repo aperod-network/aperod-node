@@ -312,7 +312,15 @@ func (e *Engine) filterLPoDPositions(txs []core.Transaction, height uint64) ([]c
 			valid = false
 		}
 		var a core.LPoDPositionAction
-		if json.Unmarshal(tx.Extra, &a) != nil {
+		if tx.Version == core.TxVersionLPoDRecovery {
+			recovery, err := core.DecodeLPoDRecoveryExtra(tx.Extra)
+			if err != nil || e.cfg.LPoDRecoveryActivationHeight == 0 ||
+				height < e.cfg.LPoDRecoveryActivationHeight {
+				valid = false
+			} else {
+				a = recovery.Withdrawal
+			}
+		} else if json.Unmarshal(tx.Extra, &a) != nil {
 			valid = false
 		}
 		id, v := hex.EncodeToString(a.PositionID[:]), hex.EncodeToString(a.Vault[:])

@@ -122,6 +122,10 @@ const MainnetFinalityVoteV2ActivationHeight uint64 = 0
 // It must not reuse an already-passed general hardening height.
 const MainnetLPoDBeneficiaryActivationHeight uint64 = 0
 
+// MainnetLPoDRecoveryActivationHeight requires its own coordinated release.
+// It is not inherited from an older beneficiary-address validation schedule.
+const MainnetLPoDRecoveryActivationHeight uint64 = 0
+
 // MainnetWitnessActivationHeight is the coordinated version-one header boundary.
 // Changing it requires another coordinated release, never an operator override.
 const MainnetWitnessActivationHeight uint64 = 4_220_000
@@ -158,6 +162,14 @@ func (c *Config) LPoDBeneficiaryValidationHeight() uint64 {
 		return MainnetLPoDBeneficiaryActivationHeight
 	}
 	return c.Consensus.LPoDBeneficiaryActivationHeight
+}
+
+// LPoDRecoveryValidationHeight forbids unilateral Mainnet wire-format changes.
+func (c *Config) LPoDRecoveryValidationHeight() uint64 {
+	if c.Network == Mainnet {
+		return MainnetLPoDRecoveryActivationHeight
+	}
+	return c.Consensus.LPoDRecoveryActivationHeight
 }
 
 // FinalityVoteV2ActivationHeight is the production vote-format boundary,
@@ -556,6 +568,8 @@ type ConsensusConfig struct {
 	// LPoDBeneficiaryActivationHeight adds strict wallet-key/network checks for
 	// new deposit/top-up actions, preserving legacy withdrawals and old replay.
 	LPoDBeneficiaryActivationHeight uint64 `yaml:"lpod_beneficiary_activation_height"`
+	// LPoDRecoveryActivationHeight independently gates version-15 full exits.
+	LPoDRecoveryActivationHeight uint64 `yaml:"lpod_recovery_activation_height"`
 	// WitnessActivationHeight requires versioned full transaction commitments.
 	// On Mainnet, omitted/zero means the compiled network schedule, not disabled.
 	// Zero disables it only on development networks.
@@ -915,6 +929,14 @@ func (c *Config) Validate() error {
 	rewardActivation := c.Consensus.RewardAuthorizationActivationHeight
 	securityHardeningActivation := c.Consensus.SecurityHardeningActivationHeight
 	beneficiaryActivation := c.Consensus.LPoDBeneficiaryActivationHeight
+	recoveryActivation := c.Consensus.LPoDRecoveryActivationHeight
+	if recoveryActivation > uint64(1<<63-1) {
+		return fmt.Errorf("lpod_recovery_activation_height exceeds the supported maximum")
+	}
+	if c.Network == Mainnet && recoveryActivation != MainnetLPoDRecoveryActivationHeight {
+		return fmt.Errorf("mainnet lpod_recovery_activation_height must match the coordinated height %d",
+			MainnetLPoDRecoveryActivationHeight)
+	}
 	if _, err := ResolveWitnessActivationHeight(c.Network, c.Consensus.WitnessActivationHeight); err != nil {
 		return err
 	}

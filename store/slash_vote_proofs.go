@@ -19,6 +19,10 @@ type SlashVoteRules struct {
 	Genesis          crypto.Hash32
 	ActivationHeight uint64
 	AuthorityFork    *core.ValidatorAuthorityFork
+	// ValidateConflictingCandidate must apply the complete historical consensus
+	// rules to the noncanonical candidate. Structural/header validity alone is
+	// insufficient to authorize a monetary penalty.
+	ValidateConflictingCandidate func(canonical, conflicting core.Block) error
 }
 
 // PendingSlashVoteRef identifies immutable evidence, NOT a monetary receipt.
@@ -44,6 +48,9 @@ func (d *DB) VerifyPendingSlashVoteProof(proof core.SlashVoteProof, rules SlashV
 	var empty core.VerifiedSlashVoteProof
 	if rules.Genesis == (crypto.Hash32{}) || rules.ActivationHeight == 0 {
 		return empty, fmt.Errorf("slash vote store: explicit trusted genesis and activation required")
+	}
+	if rules.ValidateConflictingCandidate == nil {
+		return empty, fmt.Errorf("slash vote store: complete conflicting-candidate validation is required")
 	}
 	snapshot, err := d.db.GetSnapshot()
 	if err != nil {
@@ -81,15 +88,16 @@ func (d *DB) VerifyPendingSlashVoteProof(proof core.SlashVoteProof, rules SlashV
 	if err != nil {
 		return empty, fmt.Errorf("slash vote store: canonical offense body: %w", err)
 	}
-	var block struct {
-		Header core.BlockHeader `json:"header"`
-	}
-	if err := json.Unmarshal(raw, &block); err != nil {
+	var canonicalBlock core.Block
+	if err := json.Unmarshal(raw, &canonicalBlock); err != nil {
 		return empty, fmt.Errorf("slash vote store: malformed canonical block: %w", err)
 	}
-	hash := block.Header.Hash()
-	if block.Header.Height != proof.Height || !bytes.Equal(hash[:], index) {
+	hash := canonicalBlock.Header.Hash()
+	if canonicalBlock.Header.Height != proof.Height || !bytes.Equal(hash[:], index) {
 		return empty, fmt.Errorf("slash vote store: pruned or mismatched canonical offense header")
+	}
+	if err := canonicalBlock.Validate(); err != nil {
+		return empty, fmt.Errorf("slash vote store: malformed canonical offense block: %w", err)
 	}
 	epoch := proof.Height / core.EpochLength
 	rawCommittee, err := get(finalityCommitteeKey(epoch))
@@ -103,10 +111,37 @@ func (d *DB) VerifyPendingSlashVoteProof(proof core.SlashVoteProof, rules SlashV
 	if err := validateFinalityCommitteeSnapshot(committee, epoch); err != nil {
 		return empty, err
 	}
+	conflictingHash := proof.BlockHash1
+	if proof.BlockHash1 == hash {
+		conflictingHash = proof.BlockHash2
+	}
+	conflictingRaw, err := get(append(append([]byte(nil), prefixBlock...), conflictingHash[:]...))
+	if err != nil {
+		return empty, fmt.Errorf("slash vote store: conflicting candidate body: %w", err)
+	}
+	var conflictingBlock core.Block
+	if err := json.Unmarshal(conflictingRaw, &conflictingBlock); err != nil {
+		return empty, fmt.Errorf("slash vote store: malformed conflicting candidate: %w", err)
+	}
+	if conflictingBlock.Header.Height != proof.Height ||
+		conflictingBlock.Header.Round != proof.Round ||
+		conflictingBlock.Hash() != conflictingHash {
+		return empty, fmt.Errorf("slash vote store: conflicting candidate body does not match proof context")
+	}
 	return core.VerifySlashVoteProof(proof, core.SlashVoteContext{
 		Genesis: rules.Genesis, ActivationHeight: rules.ActivationHeight,
-		InclusionHeight: tipHeight + 1, CanonicalHeader: block.Header,
+		InclusionHeight: tipHeight + 1, CanonicalHeader: canonicalBlock.Header,
 		Committee: committee.Validators, AuthorityFork: rules.AuthorityFork,
+		ValidateConflictingCandidate: func(height uint64, round uint32, candidateHash crypto.Hash32) error {
+			if candidateHash != conflictingHash || height != conflictingBlock.Header.Height ||
+				round != conflictingBlock.Header.Round {
+				return fmt.Errorf("conflicting candidate does not match proof body")
+			}
+			if err := conflictingBlock.Validate(); err != nil {
+				return fmt.Errorf("conflicting candidate structural validation: %w", err)
+			}
+			return rules.ValidateConflictingCandidate(canonicalBlock, conflictingBlock)
+		},
 	})
 }
 

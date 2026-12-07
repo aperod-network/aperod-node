@@ -101,6 +101,8 @@ type TxVerifier struct {
 	lpodDailyUpgradeHeight                        uint64
 	lpodBeneficiaryActivationHeight               uint64
 	lpodBeneficiaryNetwork                        string
+	lpodRecoveryActivationHeight                  uint64
+	lpodRecoveryNetwork                           string
 	witnessActivationHeight                       uint64
 }
 
@@ -147,6 +149,13 @@ func (v *TxVerifier) SetLPoDBeneficiaryActivationHeight(height uint64, network s
 	v.lpodBeneficiaryNetwork = network
 }
 
+// SetLPoDRecoveryActivationHeight independently gates the new wire format.
+// An already-active deposit-address policy must not enable recovery on upgrade.
+func (v *TxVerifier) SetLPoDRecoveryActivationHeight(height uint64, network string) {
+	v.lpodRecoveryActivationHeight = height
+	v.lpodRecoveryNetwork = network
+}
+
 // VerifyTx performs full cryptographic verification of a transaction when no
 // height-gated rules are configured. Call VerifyTxAtHeight for block/mempool
 // validation whenever a height-dependent consensus rule is active.
@@ -160,7 +169,7 @@ func (v *TxVerifier) SetLPoDBeneficiaryActivationHeight(height uint64, network s
 //  6. Pedersen commitment balance: ΣC_in = ΣC_out + C_fee
 func (v *TxVerifier) VerifyTx(tx *Transaction) error {
 	if v.stakedCollateralRingExclusionActivationHeight > 0 || v.lpodDailyUpgradeHeight > 0 ||
-		v.lpodBeneficiaryActivationHeight > 0 {
+		v.lpodBeneficiaryActivationHeight > 0 || v.lpodRecoveryActivationHeight > 0 {
 		return fmt.Errorf("height-aware transaction verification required")
 	}
 	return v.VerifyTxAtHeight(tx, 0)
@@ -171,12 +180,16 @@ func (v *TxVerifier) VerifyTx(tx *Transaction) error {
 // the next candidate block height.
 func (v *TxVerifier) VerifyTxAtHeight(tx *Transaction, height uint64) error {
 	if (v.stakedCollateralRingExclusionActivationHeight > 0 ||
-		v.lpodBeneficiaryActivationHeight > 0) && height == 0 {
+		v.lpodBeneficiaryActivationHeight > 0 || v.lpodRecoveryActivationHeight > 0) && height == 0 {
 		return fmt.Errorf("height-aware transaction verification requires a nonzero candidate height")
 	}
 	if tx != nil && tx.Version == TxVersionLPoDTopUp &&
 		(v.lpodDailyUpgradeHeight == 0 || height < v.lpodDailyUpgradeHeight) {
 		return fmt.Errorf("lpod: top-ups are not active at candidate height %d", height)
+	}
+	if tx != nil && tx.Version == TxVersionLPoDRecovery &&
+		(v.lpodRecoveryActivationHeight == 0 || height < v.lpodRecoveryActivationHeight) {
+		return fmt.Errorf("lpod: beneficiary recovery is not active at candidate height %d", height)
 	}
 	if tx != nil && v.securityHardeningActivationHeight > 0 &&
 		height >= v.securityHardeningActivationHeight {
@@ -200,6 +213,23 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 			return err
 		}
 		if a.Action == LPoDWithdraw {
+			if tx.Version == TxVersionLPoDRecovery {
+				if v.lpodRecoveryActivationHeight == 0 || height < v.lpodRecoveryActivationHeight {
+					return fmt.Errorf("lpod: beneficiary recovery is not active at block height %d", height)
+				}
+				recovery, err := DecodeLPoDRecoveryExtra(tx.Extra)
+				if err != nil {
+					return err
+				}
+				if v.lpodRecoveryNetwork == "" {
+					return fmt.Errorf("lpod: consensus beneficiary network is required")
+				}
+				if err := validateLPoDBeneficiaryWallet(LPoDPositionAction{
+					Action: LPoDDeposit, Beneficiary: recovery.Beneficiary, Owner: a.Owner,
+				}, v.lpodRecoveryNetwork); err != nil {
+					return fmt.Errorf("lpod: consensus recovery beneficiary rejected: %w", err)
+				}
+			}
 			return nil
 		}
 		if v.lpodBeneficiaryActivationHeight > 0 && height >= v.lpodBeneficiaryActivationHeight {
@@ -578,7 +608,7 @@ func (v *TxVerifier) VerifyBlock(block *Block) error {
 		}
 	}
 	if (v.stakedCollateralRingExclusionActivationHeight > 0 ||
-		v.lpodBeneficiaryActivationHeight > 0) && block.Header.Height == 0 {
+		v.lpodBeneficiaryActivationHeight > 0 || v.lpodRecoveryActivationHeight > 0) && block.Header.Height == 0 {
 		return fmt.Errorf("height-aware block verification requires a nonzero block height")
 	}
 	blockStakeBurns := make(map[UTXOKey]struct{})

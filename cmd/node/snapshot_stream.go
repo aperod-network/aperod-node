@@ -53,7 +53,7 @@ func writeStartupSnapshotJSON(w io.Writer, snap startupSnapshot) error {
 	if _, err := io.WriteString(w, "{"); err != nil {
 		return err
 	}
-	for i, field := range []struct {
+	fields := []struct {
 		name  string
 		value any
 	}{
@@ -62,7 +62,20 @@ func writeStartupSnapshotJSON(w io.Writer, snap startupSnapshot) error {
 		{"tip_hash", snap.TipHashHex},
 		{"tx_total", snap.TxTotal},
 		{"saved_at", snap.SavedAt},
-	} {
+	}
+	if snap.IndexCompletion != nil {
+		fields = append(fields, struct {
+			name  string
+			value any
+		}{"index_completion", snap.IndexCompletion})
+	}
+	if snap.RegistryReplayVersion != 0 {
+		fields = append(fields, struct {
+			name  string
+			value any
+		}{"registry_replay_version", snap.RegistryReplayVersion})
+	}
+	for i, field := range fields {
 		if i > 0 {
 			if _, err := io.WriteString(w, ","); err != nil {
 				return err

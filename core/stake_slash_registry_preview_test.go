@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"sync"
@@ -10,10 +11,31 @@ import (
 )
 
 func retainedSlashFixture() *ValidatorEntry {
-	return &ValidatorEntry{
+	entry := &ValidatorEntry{
 		PubKey: make(crypto.ValidatorPubKey, 32), Status: ValidatorActive,
 		StakeNAPR: 191, ActivationEpoch: 7, StakeGeneration: 9, StakeAuthNonce: 3,
-		UnbondingQueue: []UnbondingEntry{{Amount: 90, EndBlock: 100}, {Amount: 19, EndBlock: 101}},
+		UnbondingQueue:            []UnbondingEntry{{Amount: 90, EndBlock: 100}, {Amount: 19, EndBlock: 101}},
+		StakeDepositIndexComplete: true,
+	}
+	setSlashFixtureCollateral(entry, true)
+	return entry
+}
+
+func setSlashFixtureCollateral(entry *ValidatorEntry, includeStake bool) {
+	entry.CollateralLots = nil
+	if includeStake && entry.StakeNAPR > 0 {
+		entry.CollateralLots = append(entry.CollateralLots, StakeCollateralLot{
+			TxHash: crypto.HashStr("slash-fixture-stake"), Amount: entry.StakeNAPR, DepositHeight: 1,
+		})
+	}
+	for i, pending := range entry.UnbondingQueue {
+		if pending.Amount == 0 {
+			continue
+		}
+		entry.CollateralLots = append(entry.CollateralLots, StakeCollateralLot{
+			TxHash: crypto.HashStr(fmt.Sprintf("slash-fixture-unbonding-%d", i)),
+			Amount: pending.Amount, DepositHeight: uint64(i + 2),
+		})
 	}
 }
 
@@ -27,6 +49,10 @@ func copyRetainedSlashEntry(entry *ValidatorEntry) *ValidatorEntry {
 		cloned.UnbondingQueue = make([]UnbondingEntry, len(entry.UnbondingQueue))
 		copy(cloned.UnbondingQueue, entry.UnbondingQueue)
 	}
+	if entry.CollateralLots != nil {
+		cloned.CollateralLots = make([]StakeCollateralLot, len(entry.CollateralLots))
+		copy(cloned.CollateralLots, entry.CollateralLots)
+	}
 	return &cloned
 }
 
@@ -34,6 +60,7 @@ func TestRetainedStakeSlashLifecycleExposure(t *testing.T) {
 	for _, status := range []ValidatorStatus{ValidatorPending, ValidatorActive, ValidatorUnbonding, ValidatorExited} {
 		entry := retainedSlashFixture()
 		entry.Status, entry.UnbondEndBlock = status, 100
+		setSlashFixtureCollateral(entry, status != ValidatorExited)
 		original := copyRetainedSlashEntry(entry)
 		p, err := previewRetainedStakeSlash(entry)
 		if err != nil {
@@ -64,9 +91,10 @@ func TestRetainedStakeSlashLifecycleExposure(t *testing.T) {
 }
 
 func TestRetainedStakeSlashEpochReleaseBoundary(t *testing.T) {
-	// These are registry accounting fixtures, not authenticated evidence or an
-	// end-to-end monetary transition. Exercise the REAL legacy release method,
-	// rather than a mock which drops an item as soon as its date elapses.
+	// Registry queue entries do not identify the exact collateral outpoints.
+	// The aggregate preview may only run while indexed lots still exactly match
+	// the retained exposure; once legacy UpdateEpoch drops queue metadata, it
+	// must refuse to infer that collateral was actually released.
 	entry := retainedSlashFixture()
 	registry := NewValidatorRegistry()
 	registry.validators["fixture"] = entry
@@ -79,25 +107,28 @@ func TestRetainedStakeSlashEpochReleaseBoundary(t *testing.T) {
 	}
 	check(300) // Before the canonical epoch release, including at EndBlock.
 	registry.UpdateEpoch(100)
-	check(210) // EndBlock=100 released; EndBlock=101 still retained.
-	// At block 101 the engine does NOT call UpdateEpoch: do not under-penalize
-	// by treating the date alone as an already-executed release.
-	check(210)
+	if _, err := previewRetainedStakeSlash(entry); err == nil {
+		t.Fatal("preview treated dropped queue metadata as proof that collateral was released")
+	}
+	// At block 101 the engine does NOT call UpdateEpoch. The collateral index
+	// still reflects both queued lots, so a stale registry view remains rejected.
 	registry.UpdateEpoch(200)
-	check(191)
+	if _, err := previewRetainedStakeSlash(entry); err == nil {
+		t.Fatal("preview accepted collateral after legacy queue metadata was discarded")
+	}
 
 	full := &ValidatorEntry{PubKey: make(crypto.ValidatorPubKey, 32),
-		Status: ValidatorUnbonding, StakeNAPR: 99, UnbondEndBlock: 300}
+		Status: ValidatorUnbonding, StakeNAPR: 99, UnbondEndBlock: 300,
+		StakeDepositIndexComplete: true}
+	setSlashFixtureCollateral(full, true)
 	registry.validators = map[string]*ValidatorEntry{"fixture": full}
 	p, err := previewRetainedStakeSlash(full)
 	if err != nil || p.accounting.exposure != 99 {
 		t.Fatal("full withdrawal excluded before release")
 	}
 	registry.UpdateEpoch(300)
-	p, err = previewRetainedStakeSlash(full)
-	if err != nil || p.accounting.exposure != 0 || p.accounting.penalty != 0 ||
-		p.after.StakeNAPR != 99 || p.after.Status != ValidatorExited {
-		t.Fatal("released nominal stake was charged again or erased", p, err)
+	if _, err = previewRetainedStakeSlash(full); err == nil {
+		t.Fatal("legacy exited status was treated as proof the collateral UTXO was released")
 	}
 }
 
@@ -105,10 +136,13 @@ func TestRetainedStakeSlashRejectsSyntheticMalformedAndOverflow(t *testing.T) {
 	for _, entry := range []*ValidatorEntry{
 		nil,
 		{Status: ValidatorActive, StakeNAPR: MinStakeNAPR, Seeded: true},
+		{Status: ValidatorActive, StakeNAPR: MinStakeNAPR},
 		{Status: 0}, {Status: 255},
-		{Status: ValidatorActive, StakeNAPR: math.MaxUint64,
+		{Status: ValidatorActive, StakeNAPR: math.MaxUint64, StakeDepositIndexComplete: true,
+			CollateralLots: []StakeCollateralLot{{TxHash: crypto.HashStr("max"), Amount: math.MaxUint64}},
 			UnbondingQueue: []UnbondingEntry{{Amount: 1}}},
-		{Status: ValidatorExited, StakeNAPR: 1,
+		{Status: ValidatorExited, StakeNAPR: 1, StakeDepositIndexComplete: true,
+			CollateralLots: []StakeCollateralLot{{TxHash: crypto.HashStr("exited"), Amount: 1}},
 			UnbondingQueue: []UnbondingEntry{{Amount: math.MaxUint64}, {Amount: 1}}},
 	} {
 		p, err := previewRetainedStakeSlash(entry)
@@ -116,19 +150,55 @@ func TestRetainedStakeSlashRejectsSyntheticMalformedAndOverflow(t *testing.T) {
 			t.Fatal("unsafe input produced a partial preview")
 		}
 	}
-	// Released nominal principal does not participate in overflow or penalty.
-	p, err := previewRetainedStakeSlash(&ValidatorEntry{Status: ValidatorExited, StakeNAPR: math.MaxUint64,
-		UnbondingQueue: []UnbondingEntry{{Amount: 10}}})
-	if err != nil || p.accounting.exposure != 10 || p.accounting.penalty != 1 ||
-		p.after.StakeNAPR != math.MaxUint64 || p.after.UnbondingQueue[0].Amount != 9 {
-		t.Fatal("released nominal principal contaminated locked accounting", p, err)
+	// A real, complete, zero-exposure exited record may produce a zero preview.
+	p, err := previewRetainedStakeSlash(&ValidatorEntry{Status: ValidatorExited,
+		StakeDepositIndexComplete: true})
+	if err != nil || p.accounting.exposure != 0 || p.accounting.penalty != 0 {
+		t.Fatal("empty exited collateral did not produce a zero preview", p, err)
+	}
+}
+
+func TestRetainedStakeSlashRequiresExactUniqueCollateralLots(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*ValidatorEntry)
+	}{
+		{"incomplete index", func(entry *ValidatorEntry) {
+			entry.StakeDepositIndexComplete = false
+		}},
+		{"missing collateral", func(entry *ValidatorEntry) {
+			entry.CollateralLots = nil
+		}},
+		{"amount mismatch", func(entry *ValidatorEntry) {
+			entry.CollateralLots[0].Amount--
+		}},
+		{"zero outpoint", func(entry *ValidatorEntry) {
+			entry.CollateralLots[0].TxHash = crypto.Hash32{}
+		}},
+		{"zero amount", func(entry *ValidatorEntry) {
+			entry.CollateralLots[0].Amount = 0
+		}},
+		{"duplicate outpoint", func(entry *ValidatorEntry) {
+			entry.CollateralLots = append(entry.CollateralLots, entry.CollateralLots[0])
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := copyRetainedSlashEntry(retainedSlashFixture())
+			tc.mutate(entry)
+			preview, err := previewRetainedStakeSlash(entry)
+			if err == nil || !reflect.DeepEqual(preview, registryStakeSlashPreview{}) {
+				t.Fatalf("unsafe collateral produced preview=%+v err=%v", preview, err)
+			}
+		})
 	}
 }
 
 func TestRetainedStakeSlashNoAliasesOrRepresentationChanges(t *testing.T) {
 	for _, queue := range [][]UnbondingEntry{nil, {}, {{Amount: 1, EndBlock: 0}}} {
 		entry := &ValidatorEntry{Status: ValidatorPending, StakeNAPR: 1,
-			PubKey: crypto.ValidatorPubKey{}, UnbondingQueue: queue}
+			PubKey: crypto.ValidatorPubKey{}, UnbondingQueue: queue, StakeDepositIndexComplete: true}
+		setSlashFixtureCollateral(entry, true)
 		p, err := previewRetainedStakeSlash(entry)
 		if err != nil || p.accounting.penalty != 0 || !reflect.DeepEqual(p.after, *entry) {
 			t.Fatal("zero-rounding or nil/empty representation changed")
@@ -156,6 +226,7 @@ func TestRetainedStakeSlashSplittingAndConcurrentPreviews(t *testing.T) {
 	for i := range entry.UnbondingQueue {
 		entry.UnbondingQueue[i] = UnbondingEntry{Amount: 1, EndBlock: uint64(i)}
 	}
+	setSlashFixtureCollateral(entry, false)
 	var group sync.WaitGroup
 	for range 16 {
 		group.Go(func() {
@@ -180,6 +251,8 @@ func FuzzRetainedStakeSlashReference(f *testing.F) {
 			entry.UnbondingQueue = append(entry.UnbondingQueue,
 				UnbondingEntry{Amount: uint64(amount), EndBlock: uint64(i)})
 		}
+		entry.StakeDepositIndexComplete = true
+		setSlashFixtureCollateral(entry, entry.Status != ValidatorExited)
 		retained := stake
 		known := entry.Status >= ValidatorPending && entry.Status <= ValidatorExited
 		if entry.Status == ValidatorExited {

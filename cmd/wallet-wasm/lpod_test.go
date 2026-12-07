@@ -15,6 +15,39 @@ import (
 	"github.com/aperod/aperod/wallet"
 )
 
+func TestNativeLPoDLocalRecipientRecovery(t *testing.T) {
+	keys, err := wallet.DeriveFromMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := crypto.HashStr("local-recovery-test")
+	source := crypto.HashStr("local-recovery-source")
+	a := core.LPoDPositionAction{Action: core.LPoDDeposit, Genesis: genesis,
+		Owner: keys.Keys.Spend.Public, SourceTx: source, Amount: 100,
+		Beneficiary: crypto.EncodeAddress(crypto.MainnetByte, keys.Keys.Spend.Public, crypto.Point32{1})}
+	a.PositionID = core.LPoDPositionID(genesis, source, 0)
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := lpodSignRequest{Action: "recover", Genesis: hex.EncodeToString(genesis[:]),
+		DepositJSON: string(raw), PositionID: hex.EncodeToString(a.PositionID[:]), Nonce: "0", Withdraw: "0"}
+	tx, err := signLPoD(r, keys, nil)
+	if err != nil || tx.Version != core.TxVersionLPoDRecovery {
+		t.Fatalf("local recovery signing failed: %v", err)
+	}
+	authorization, err := core.DecodeLPoDRecoveryExtra(tx.Extra)
+	if err != nil || authorization.Beneficiary != crypto.AddressFromKeys(crypto.MainnetByte, keys.Keys) {
+		t.Fatalf("signer changed the recovery owner: %v", err)
+	}
+	for _, amount := range []string{"", "1", "100", "-1"} {
+		r.Withdraw = amount
+		if _, err := signLPoD(r, keys, nil); err == nil {
+			t.Fatalf("non-full recovery accepted: %q", amount)
+		}
+	}
+}
+
 func TestNativeLPoDLocalDepositAndPartialFullWithdrawal(t *testing.T) {
 	const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 	keys, err := wallet.DeriveFromMnemonic(mnemonic, "", 0, 0)

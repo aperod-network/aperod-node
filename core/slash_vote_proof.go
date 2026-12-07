@@ -10,14 +10,22 @@ import (
 
 const (
 	// SlashVoteProofVersion identifies the fixed binary proof encoding, not the
-	// vote signature version. Both signatures always use chain-bound v3 votes.
-	SlashVoteProofVersion byte = 1
-	// SlashVoteProofSize is fixed: version, genesis, height, identity and two
-	// (block hash, signature) records. Decoding never allocates from wire counts.
-	SlashVoteProofSize = 1 + 32 + 8 + 32 + 2*(32+64)
+	// vote signature version. Both signatures use round-bound v4 votes.
+	SlashVoteProofVersion byte = 2
+	// SlashVoteProofSize is fixed: version, genesis, height, round, phase,
+	// identity and two (block hash, signature) records. Decoding never allocates.
+	SlashVoteProofSize = 1 + 32 + 8 + 4 + 1 + 32 + 2*(32+64)
 	// SlashVoteProofWindow bounds delayed evidence for the future fork. This is
 	// shorter than both existing unbonding periods; changing it is consensus.
 	SlashVoteProofWindow uint64 = 2048
+
+	slashProofRoundOffset      = 41
+	slashProofPhaseOffset      = 45
+	slashProofValidatorOffset  = 46
+	slashProofBlock1Offset     = 78
+	slashProofSignature1Offset = 110
+	slashProofBlock2Offset     = 174
+	slashProofSignature2Offset = 206
 )
 
 // SlashVoteProof proves finality-vote equivocation, NOT merely two proposals.
@@ -26,6 +34,8 @@ const (
 type SlashVoteProof struct {
 	Genesis    crypto.Hash32
 	Height     uint64
+	Round      uint32
+	Phase      crypto.FinalityVotePhase
 	Validator  [32]byte
 	BlockHash1 crypto.Hash32
 	Signature1 [64]byte
@@ -38,6 +48,9 @@ func (p SlashVoteProof) checkShape() error {
 		p.BlockHash1 == (crypto.Hash32{}) || p.BlockHash2 == (crypto.Hash32{}) ||
 		p.BlockHash1 == p.BlockHash2 {
 		return fmt.Errorf("slash vote proof: nonzero chain/height and distinct block hashes required")
+	}
+	if p.Phase != crypto.FinalityVotePhasePrepare && p.Phase != crypto.FinalityVotePhaseCommit {
+		return fmt.Errorf("slash vote proof: unsupported vote phase %d", p.Phase)
 	}
 	return crypto.ValidateValidatorPublicKey(p.Validator[:])
 }
@@ -61,11 +74,13 @@ func (p SlashVoteProof) MarshalBinary() ([]byte, error) {
 	out[0] = SlashVoteProofVersion
 	copy(out[1:33], p.Genesis[:])
 	binary.BigEndian.PutUint64(out[33:41], p.Height)
-	copy(out[41:73], p.Validator[:])
-	copy(out[73:105], p.BlockHash1[:])
-	copy(out[105:169], p.Signature1[:])
-	copy(out[169:201], p.BlockHash2[:])
-	copy(out[201:265], p.Signature2[:])
+	binary.BigEndian.PutUint32(out[slashProofRoundOffset:slashProofPhaseOffset], p.Round)
+	out[slashProofPhaseOffset] = byte(p.Phase)
+	copy(out[slashProofValidatorOffset:slashProofBlock1Offset], p.Validator[:])
+	copy(out[slashProofBlock1Offset:slashProofSignature1Offset], p.BlockHash1[:])
+	copy(out[slashProofSignature1Offset:slashProofBlock2Offset], p.Signature1[:])
+	copy(out[slashProofBlock2Offset:slashProofSignature2Offset], p.BlockHash2[:])
+	copy(out[slashProofSignature2Offset:], p.Signature2[:])
 	return out, nil
 }
 
@@ -78,11 +93,13 @@ func DecodeSlashVoteProof(encoded []byte) (SlashVoteProof, error) {
 	var p SlashVoteProof
 	copy(p.Genesis[:], encoded[1:33])
 	p.Height = binary.BigEndian.Uint64(encoded[33:41])
-	copy(p.Validator[:], encoded[41:73])
-	copy(p.BlockHash1[:], encoded[73:105])
-	copy(p.Signature1[:], encoded[105:169])
-	copy(p.BlockHash2[:], encoded[169:201])
-	copy(p.Signature2[:], encoded[201:265])
+	p.Round = binary.BigEndian.Uint32(encoded[slashProofRoundOffset:slashProofPhaseOffset])
+	p.Phase = crypto.FinalityVotePhase(encoded[slashProofPhaseOffset])
+	copy(p.Validator[:], encoded[slashProofValidatorOffset:slashProofBlock1Offset])
+	copy(p.BlockHash1[:], encoded[slashProofBlock1Offset:slashProofSignature1Offset])
+	copy(p.Signature1[:], encoded[slashProofSignature1Offset:slashProofBlock2Offset])
+	copy(p.BlockHash2[:], encoded[slashProofBlock2Offset:slashProofSignature2Offset])
+	copy(p.Signature2[:], encoded[slashProofSignature2Offset:])
 	if err := p.checkShape(); err != nil {
 		return SlashVoteProof{}, err
 	}
@@ -102,6 +119,10 @@ type SlashVoteContext struct {
 	CanonicalHeader  BlockHeader
 	Committee        []crypto.ValidatorPubKey
 	AuthorityFork    *ValidatorAuthorityFork
+	// ValidateConflictingCandidate must fully validate the noncanonical block
+	// candidate against the same historical parent, consensus rules, and round.
+	// A signature over an invalid candidate must not authorize a penalty.
+	ValidateConflictingCandidate func(height uint64, round uint32, hash crypto.Hash32) error
 }
 
 // VerifiedSlashVoteProof is an immutable authentication result for one
@@ -122,9 +143,9 @@ func (v VerifiedSlashVoteProof) Evidence() SlashVoteProof { return v.proof }
 // InclusionHeight is the only height for which this authentication was checked.
 func (v VerifiedSlashVoteProof) InclusionHeight() uint64 { return v.inclusionHeight }
 
-// VerifySlashVoteProof verifies future chain-bound vote evidence against an
+// VerifySlashVoteProof verifies future round-bound vote evidence against an
 // explicitly trusted canonical context. It has no registry or storage effects.
-// Production engines still reject v3 votes and do not call this function.
+// Production engines still reject v4 votes and do not call this function.
 func VerifySlashVoteProof(p SlashVoteProof, c SlashVoteContext) (VerifiedSlashVoteProof, error) {
 	fail := func(message string) (VerifiedSlashVoteProof, error) {
 		return VerifiedSlashVoteProof{}, fmt.Errorf("slash vote proof: %s", message)
@@ -136,7 +157,7 @@ func VerifySlashVoteProof(p SlashVoteProof, c SlashVoteContext) (VerifiedSlashVo
 		return fail("wrong trusted genesis")
 	}
 	if c.ActivationHeight == 0 || p.Height < c.ActivationHeight {
-		return fail("before explicit chain-bound vote activation")
+		return fail("before explicit round-bound vote activation")
 	}
 	if c.InclusionHeight <= p.Height || c.InclusionHeight-p.Height > SlashVoteProofWindow {
 		return fail("offense outside evidence window")
@@ -144,9 +165,16 @@ func VerifySlashVoteProof(p SlashVoteProof, c SlashVoteContext) (VerifiedSlashVo
 	if c.CanonicalHeader.Height != p.Height {
 		return fail("canonical anchor height mismatch")
 	}
+	if c.CanonicalHeader.Round != p.Round {
+		return fail("canonical anchor round mismatch")
+	}
 	anchor := c.CanonicalHeader.Hash()
 	if anchor != p.BlockHash1 && anchor != p.BlockHash2 {
 		return fail("neither vote names the canonical anchor")
+	}
+	conflictingHash := p.BlockHash1
+	if p.BlockHash1 == anchor {
+		conflictingHash = p.BlockHash2
 	}
 	if len(c.Committee) == 0 || len(c.Committee) > 512 {
 		return fail("invalid historical committee size")
@@ -175,14 +203,29 @@ func VerifySlashVoteProof(p SlashVoteProof, c SlashVoteContext) (VerifiedSlashVo
 		}
 	}
 	authority := c.AuthorityFork.Authority(p.Validator[:], p.Height)
-	if err := crypto.VerifyChainBoundFinalityVote(p.Genesis, p.Height, p.BlockHash1, authority, p.Signature1[:]); err != nil {
+	if err := crypto.VerifyRoundBoundFinalityVote(
+		p.Genesis, p.Height, p.Round, p.Phase, p.BlockHash1, authority, p.Signature1[:],
+	); err != nil {
 		return VerifiedSlashVoteProof{}, fmt.Errorf("slash vote proof: first vote: %w", err)
 	}
-	if err := crypto.VerifyChainBoundFinalityVote(p.Genesis, p.Height, p.BlockHash2, authority, p.Signature2[:]); err != nil {
+	if err := crypto.VerifyRoundBoundFinalityVote(
+		p.Genesis, p.Height, p.Round, p.Phase, p.BlockHash2, authority, p.Signature2[:],
+	); err != nil {
 		return VerifiedSlashVoteProof{}, fmt.Errorf("slash vote proof: second vote: %w", err)
+	}
+	if c.ValidateConflictingCandidate == nil {
+		return fail("trusted validation of the conflicting candidate is required")
+	}
+	if err := c.ValidateConflictingCandidate(p.Height, p.Round, conflictingHash); err != nil {
+		return VerifiedSlashVoteProof{}, fmt.Errorf("slash vote proof: conflicting candidate is invalid: %w", err)
 	}
 	var height [8]byte
 	binary.BigEndian.PutUint64(height[:], p.Height)
-	eventID := crypto.HashBytes([]byte("aperod/slash/finality-vote/v1"), p.Genesis[:], height[:], p.Validator[:])
+	var round [4]byte
+	binary.BigEndian.PutUint32(round[:], p.Round)
+	eventID := crypto.HashBytes(
+		[]byte("aperod/slash/finality-vote/v2"),
+		p.Genesis[:], height[:], round[:], []byte{byte(p.Phase)}, p.Validator[:],
+	)
 	return VerifiedSlashVoteProof{proof: p.canonical(), eventID: eventID, inclusionHeight: c.InclusionHeight}, nil
 }

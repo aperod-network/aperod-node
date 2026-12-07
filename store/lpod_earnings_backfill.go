@@ -336,7 +336,8 @@ func (d *DB) classifyHistoricalLPoDBlock(block *core.Block, m *LPoDMigration, fu
 			if err != nil {
 				return nil, err
 			}
-			principal[next.Deposit.Beneficiary], err = lpodAdd(principal[next.Deposit.Beneficiary], principalDelta)
+			recipient := LPoDEffectiveBeneficiary(next)
+			principal[recipient], err = lpodAdd(principal[recipient], principalDelta)
 			if err != nil {
 				return nil, err
 			}
@@ -364,7 +365,7 @@ func (d *DB) classifyHistoricalLPoDBlock(block *core.Block, m *LPoDMigration, fu
 			if err != nil {
 				return nil, err
 			}
-			rewards[next.Deposit.Beneficiary], err = lpodAdd(rewards[next.Deposit.Beneficiary], paid)
+			rewards[recipient], err = lpodAdd(rewards[recipient], paid)
 			if err != nil {
 				return nil, err
 			}
@@ -378,7 +379,8 @@ func (d *DB) classifyHistoricalLPoDBlock(block *core.Block, m *LPoDMigration, fu
 				if err != nil {
 					return nil, err
 				}
-				principal[next.Deposit.Beneficiary], err = lpodAdd(principal[next.Deposit.Beneficiary], next.Withdrawn)
+				recipient := LPoDEffectiveBeneficiary(next)
+				principal[recipient], err = lpodAdd(principal[recipient], next.Withdrawn)
 				if err != nil {
 					return nil, err
 				}
