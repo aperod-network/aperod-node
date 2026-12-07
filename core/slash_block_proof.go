@@ -78,8 +78,10 @@ func (v VerifiedSlashBlockProof) Evidence() SlashBlockProof {
 // Different pairs, ordering or rounds at the same height cannot multiply fines.
 func (v VerifiedSlashBlockProof) EventID() crypto.Hash32 { return v.eventID }
 
+// InclusionHeight returns the canonical height that included this evidence.
 func (v VerifiedSlashBlockProof) InclusionHeight() uint64 { return v.inclusionHeight }
 
+// InclusionParentHash returns the canonical parent hash at the inclusion height.
 func (v VerifiedSlashBlockProof) InclusionParentHash() crypto.Hash32 { return v.inclusionParent }
 
 func (p SlashBlockProof) checkShape() error {

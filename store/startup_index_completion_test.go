@@ -17,8 +17,15 @@ func openIndexCompletionTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { checkIndexCompletionDBClose(t, db) })
 	return db
+}
+
+func checkIndexCompletionDBClose(t *testing.T, db *DB) {
+	t.Helper()
+	if err := db.Close(); err != nil {
+		t.Errorf("close database: %v", err)
+	}
 }
 
 func TestStartupIndexCompletionPersistsAcrossRestartAndBindsExactTip(t *testing.T) {
@@ -45,7 +52,7 @@ func TestStartupIndexCompletionPersistsAcrossRestartAndBindsExactTip(t *testing.
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer reopened.Close()
+	defer checkIndexCompletionDBClose(t, reopened)
 	completion, found, err := reopened.LoadStartupIndexCompletion()
 	if err != nil {
 		t.Fatalf("LoadStartupIndexCompletion: %v", err)

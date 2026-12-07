@@ -22,6 +22,8 @@ const (
 // finality signature. These values are consensus wire data.
 type FinalityVotePhase uint8
 
+// FinalityVotePhasePrepare and FinalityVotePhaseCommit identify the phase
+// covered by a round-bound finality signature.
 const (
 	FinalityVotePhasePrepare FinalityVotePhase = 1
 	FinalityVotePhaseCommit  FinalityVotePhase = 2

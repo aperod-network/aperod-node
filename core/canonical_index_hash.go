@@ -62,6 +62,7 @@ func HistoricalHeaderHash(header BlockHeader, includeOraclePrice, includeBaseFee
 	var height, timestamp, oraclePrice, baseFee [8]byte
 	var round [4]byte
 	binary.LittleEndian.PutUint64(height[:], header.Height)
+	// #nosec G115 -- preserve the historical signed timestamp's two's-complement wire bits.
 	binary.LittleEndian.PutUint64(timestamp[:], uint64(header.Timestamp))
 	binary.LittleEndian.PutUint32(round[:], header.Round)
 

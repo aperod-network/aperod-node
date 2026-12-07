@@ -18,6 +18,7 @@ type LPoDRecoveryAuthorization struct {
 	Beneficiary crypto.Address     `json:"beneficiary"`
 }
 
+// Message returns the domain-separated digest signed by the position owner.
 func (a LPoDRecoveryAuthorization) Message() crypto.Hash32 {
 	raw, _ := json.Marshal(a)
 	return crypto.HashBytes([]byte("aperod/lpod/position-recovery/v1"), raw)

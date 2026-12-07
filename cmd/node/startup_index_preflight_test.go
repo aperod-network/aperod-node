@@ -19,7 +19,7 @@ func TestPreflightStartupIndexResetPreservesExistingIndexesOnGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 
 	for _, height := range []uint64{0, 2} {
 		block := &core.Block{Header: core.BlockHeader{Height: height}}
@@ -50,7 +50,7 @@ func TestPreflightStartupIndexResetPreservesDanglingIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer deferCloseStartupTestResource(t, "database", db)
 
 	for height := uint64(0); height <= 1; height++ {
 		block := &core.Block{Header: core.BlockHeader{Height: height}}

@@ -2765,7 +2765,6 @@ func run() error {
 				return fmt.Errorf("rebuild snapshot registry from canonical stake index: %w", err)
 			}
 			validators = registry.GetActiveValidators()
-			loadedRegistryReplayVersion = startupRegistryReplayVersion
 			registrySnapshotMigrated = true
 		}
 
