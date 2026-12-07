@@ -1124,7 +1124,7 @@ func (e *Engine) tick() error {
 	}
 	canonicalCommitted = true
 	if ev := e.slashing.RecordAcceptedBlock(
-		block.Header.Height, block.Header.Round,
+		block.Header.Height, block.Header.Round, block.Header.PrevHash,
 		block.Header.ValidatorPub, block.Hash(), block.Header.Signature,
 	); ev != nil {
 		e.halted.Store(true)
@@ -2495,7 +2495,7 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 	// check and is durably committed is recorded below.
 	hash := block.Hash()
 	if ev := e.slashing.DetectDoubleSign(
-		block.Header.Height, block.Header.Round,
+		block.Header.Height, block.Header.Round, block.Header.PrevHash,
 		block.Header.ValidatorPub, hash, block.Header.Signature,
 	); ev != nil {
 		e.log.Warn("rejected conflicting signed-block candidate; slashability not established",
@@ -2608,7 +2608,7 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 		return e.failCanonicalPersistence(block, stakeRollback, persistErr)
 	}
 	if ev := e.slashing.RecordAcceptedBlock(
-		block.Header.Height, block.Header.Round,
+		block.Header.Height, block.Header.Round, block.Header.PrevHash,
 		block.Header.ValidatorPub, hash, block.Header.Signature,
 	); ev != nil {
 		e.halted.Store(true)
