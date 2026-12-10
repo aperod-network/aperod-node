@@ -7,7 +7,7 @@ import (
 	"github.com/aperod/aperod/crypto"
 )
 
-func makeStakeKeyImageV4TestTx(t *testing.T, utxos *core.UTXOSet) (core.Transaction, crypto.KeyImage) {
+func makeStakeKeyImageV4TestTx(t *testing.T, utxos *core.UTXOSet) (core.Transaction, crypto.KeyImage, crypto.ValidatorPubKey) {
 	t.Helper()
 	validatorPriv, validatorPub, err := crypto.GenerateValidatorKey()
 	if err != nil {
@@ -49,12 +49,12 @@ func makeStakeKeyImageV4TestTx(t *testing.T, utxos *core.UTXOSet) (core.Transact
 	if err != nil {
 		t.Fatalf("EncodeStakeExtraV4: %v", err)
 	}
-	return core.Transaction{Version: core.TxVersionStake, Extra: extra}, keyImage
+	return core.Transaction{Version: core.TxVersionStake, Extra: extra}, keyImage, validatorPub
 }
 
 func TestStakeKeyImageV4AcceptsUnspentAndRejectsSpentCollateral(t *testing.T) {
 	utxos := core.NewUTXOSet()
-	tx, keyImage := makeStakeKeyImageV4TestTx(t, utxos)
+	tx, keyImage, _ := makeStakeKeyImageV4TestTx(t, utxos)
 	registry := core.NewValidatorRegistry()
 	registry.SetUTXOSet(utxos)
 	if err := registry.ConfigureStakeKeyImageV4(10); err != nil {
@@ -72,7 +72,7 @@ func TestStakeKeyImageV4AcceptsUnspentAndRejectsSpentCollateral(t *testing.T) {
 
 func TestStakeKeyImageV4RejectsPreActivationAndSameBlockSpend(t *testing.T) {
 	utxos := core.NewUTXOSet()
-	stakeTx, keyImage := makeStakeKeyImageV4TestTx(t, utxos)
+	stakeTx, keyImage, _ := makeStakeKeyImageV4TestTx(t, utxos)
 	registry := core.NewValidatorRegistry()
 	registry.SetUTXOSet(utxos)
 	if err := registry.ConfigureStakeKeyImageV4(10); err != nil {
@@ -93,7 +93,7 @@ func TestStakeKeyImageV4RejectsPreActivationAndSameBlockSpend(t *testing.T) {
 
 func TestStakeKeyImageV4UTXOApplyAndRollback(t *testing.T) {
 	utxos := core.NewUTXOSet()
-	stakeTx, keyImage := makeStakeKeyImageV4TestTx(t, utxos)
+	stakeTx, keyImage, _ := makeStakeKeyImageV4TestTx(t, utxos)
 	block := &core.Block{Header: core.BlockHeader{Height: 10}, Txs: []core.Transaction{stakeTx}}
 	if err := utxos.ApplyBlock(block); err != nil {
 		t.Fatalf("ApplyBlock: %v", err)
@@ -106,5 +106,48 @@ func TestStakeKeyImageV4UTXOApplyAndRollback(t *testing.T) {
 	}
 	if utxos.IsSpent(keyImage) {
 		t.Fatal("rollback left the stake key image marked spent")
+	}
+}
+
+func TestStakeKeyImageV4RegistryRetainsCollateralSpentnessProvenance(t *testing.T) {
+	utxos := core.NewUTXOSet()
+	stakeTx, keyImage, validatorPub := makeStakeKeyImageV4TestTx(t, utxos)
+	block := &core.Block{Header: core.BlockHeader{Height: 10}, Txs: []core.Transaction{stakeTx}}
+	if err := utxos.ApplyBlock(block); err != nil {
+		t.Fatalf("ApplyBlock: %v", err)
+	}
+	registry := core.NewValidatorRegistry()
+	registry.SetUTXOSet(utxos)
+	if err := registry.ConfigureStakeKeyImageV4(10); err != nil {
+		t.Fatalf("ConfigureStakeKeyImageV4: %v", err)
+	}
+	if _, err := registry.ApplyBlockStakeTxs(block.Txs, block.Header.Height); err != nil {
+		t.Fatalf("ApplyBlockStakeTxs: %v", err)
+	}
+	entry, ok := registry.GetEntry(validatorPub)
+	if !ok || len(entry.CollateralLots) != 1 || entry.CollateralLots[0].StakeKeyImage != keyImage {
+		t.Fatal("registry did not bind the consumed key image to the staked collateral lot")
+	}
+
+	replayUTXOs := core.NewUTXOSet()
+	staked := utxos.GetStaked(entry.CollateralLots[0].TxHash, entry.CollateralLots[0].OutputIndex)
+	if staked == nil {
+		t.Fatal("staked collateral disappeared before replay fixture setup")
+	}
+	replayUTXOs.Add(staked)
+	if err := replayUTXOs.ApplyBlock(block); err != nil {
+		t.Fatalf("replay UTXO ApplyBlock: %v", err)
+	}
+	replay := core.NewValidatorRegistry()
+	replay.SetUTXOSet(replayUTXOs)
+	if err := replay.ConfigureStakeKeyImageV4(10); err != nil {
+		t.Fatalf("replay ConfigureStakeKeyImageV4: %v", err)
+	}
+	if err := replay.ReplayBlockStakeTxs(block.Txs, block.Header.Height); err != nil {
+		t.Fatalf("ReplayBlockStakeTxs: %v", err)
+	}
+	replayed, ok := replay.GetEntry(validatorPub)
+	if !ok || len(replayed.CollateralLots) != 1 || replayed.CollateralLots[0].StakeKeyImage != keyImage {
+		t.Fatal("startup replay lost the stake key image provenance")
 	}
 }

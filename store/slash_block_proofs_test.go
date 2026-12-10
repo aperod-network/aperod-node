@@ -97,6 +97,56 @@ func nativeSlashBlockFixtureWithKey(t *testing.T) (string, *DB, core.SlashBlockP
 	return dir, db, proof, rules, private
 }
 
+func TestPendingSlashBlockProofLoadsChunkedCandidateBodyFromCanonicalCarrier(t *testing.T) {
+	_, db, proof, rules, private := nativeSlashBlockFixtureWithKey(t)
+	conflictingHash := proof.Second.Hash()
+	if err := db.del(append(append([]byte(nil), prefixBlock...), conflictingHash[:]...)); err != nil {
+		t.Fatal(err)
+	}
+	candidate := core.Block{Header: proof.Second}
+	evidenceID, err := core.SlashBlockEventID(rules.Genesis, proof.First.Height, proof.First.ValidatorPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := core.SplitSlashBranchBody(evidenceID, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carriers := make([]core.Transaction, len(chunks))
+	for i := range chunks {
+		raw, err := chunks[i].MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		carriers[i] = core.Transaction{Version: core.TxVersionSlashEvidenceChunk, Extra: raw}
+	}
+	parentHash, parentHeight, err := db.GetTip()
+	if err != nil || parentHeight != 2 {
+		t.Fatalf("unexpected pre-carrier tip: height=%d err=%v", parentHeight, err)
+	}
+	parentRaw, err := db.GetRawBlock(parentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parent core.Block
+	if err := json.Unmarshal(parentRaw, &parent); err != nil {
+		t.Fatal(err)
+	}
+	carrier := slashBodySignedBlock(t, parentHeight+1, parentHash, private, proof.First.ValidatorPub, carriers)
+	commitSlashBodyBlock(t, db, carrier)
+
+	rules.ValidateRetainedCollateral = func(hash crypto.Hash32, height uint64, validator crypto.ValidatorPubKey, offense uint64) error {
+		if hash != carrier.Hash() || height != 3 || offense != 2 ||
+			!bytes.Equal(validator, proof.First.ValidatorPub) {
+			return fmt.Errorf("wrong retained collateral state at chunk-carrier parent")
+		}
+		return nil
+	}
+	if _, err := db.VerifyPendingSlashBlockProof(proof, rules); err != nil {
+		t.Fatalf("chunk-carried candidate body did not verify: %v", err)
+	}
+}
+
 func slashBlockDBImage(t *testing.T, db *DB, excludeEvidence ...bool) []byte {
 	t.Helper()
 	var image bytes.Buffer

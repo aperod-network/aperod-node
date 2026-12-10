@@ -117,18 +117,21 @@ func NewRetainedSlashCollateralState(genesis, parent crypto.Hash32, parentHeight
 		}
 	}
 	nominal := entry.StakeNAPR
-	for _, request := range entry.UnbondingQueue {
-		var carry uint64
-		nominal, carry = bits.Add64(nominal, request.Amount, 0)
-		if carry != 0 {
-			return fail("nominal collateral total overflows uint64")
+	for _, requests := range [][]UnbondingEntry{entry.UnbondingQueue, entry.MaturedUnbondingQueue} {
+		for _, request := range requests {
+			var carry uint64
+			nominal, carry = bits.Add64(nominal, request.Amount, 0)
+			if carry != 0 {
+				return fail("nominal collateral total overflows uint64")
+			}
 		}
 	}
 	if nominal > state.retainedNAPR {
 		return fail("nominal stake or withdrawal exceeds actual backing")
 	}
-	// A larger backed total is allowed: legacy epoch cleanup can discard queue
-	// metadata but leave its corresponding actual collateral locked.
+	// A larger backed total is allowed for historical snapshots whose matured
+	// partial-withdrawal metadata was already discarded before this retention
+	// field existed.
 	return state, nil
 }
 

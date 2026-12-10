@@ -56,8 +56,11 @@ type Config struct {
 	LPoDDailyUpgradeHeight uint64
 	// LPoDValidatorDailyUpgradeHeight activates the coordinated daily
 	// validator-reward settlement. Zero preserves historical per-block payouts.
-	LPoDValidatorDailyUpgradeHeight uint64
-	SaleMigration                   *store.SaleMigration
+	LPoDValidatorDailyUpgradeHeight            uint64
+	StakeCollateralMigrationV1ActivationHeight uint64
+	StakeSlashSettlementV1ActivationHeight     uint64
+	ViewChangeActivationHeight                 uint64
+	SaleMigration                              *store.SaleMigration
 	// Approved durable purchase intents are built at the real slot and parent.
 	// Nil never enables the legacy admin-mint path.
 	SaleTransactions func(height uint64, parent crypto.Hash32) ([]core.Transaction, error)
@@ -502,6 +505,11 @@ func (e *Engine) StartupError() error { return e.startupErr }
 func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logger) *Engine {
 	// Validate before registering hooks or loading a persistent monetary pool.
 	initialPoolBalance := checkedPoolBalance(cfg.StakingPoolNAPR)
+	var collateralMigrationSetupErr error
+	if cfg.StakeCollateralMigrationV1ActivationHeight != 0 &&
+		(cfg.Registry == nil || cfg.LPoDMigration == nil || cfg.LPoDMigration.PositionLifecycleVersion != 1) {
+		collateralMigrationSetupErr = errors.New("stake collateral migration requires a registry and v1 LPoD lifecycle witness")
+	}
 	cfg.ValidatorAuthorityFork = cfg.ValidatorAuthorityFork.Clone()
 	if cfg.Registry != nil {
 		cfg.Registry.SetSecurityHardeningActivationHeight(cfg.SecurityHardeningActivationHeight)
@@ -528,6 +536,22 @@ func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logg
 		if cfg.Registry != nil && m.PositionLifecycleVersion == 1 {
 			if err := cfg.Registry.ConfigureStakeWithdrawalV2(m.Genesis, m.Height); err != nil {
 				log.Error("stake withdrawal v2 activation binding failed", "err", err)
+			}
+		}
+		if cfg.Registry != nil && cfg.StakeCollateralMigrationV1ActivationHeight != 0 {
+			if err := cfg.Registry.ConfigureStakeCollateralMigrationV1(
+				m.Genesis, cfg.StakeCollateralMigrationV1ActivationHeight,
+			); err != nil {
+				collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
+				log.Error("stake collateral migration v1 activation binding failed", "err", err)
+			}
+		}
+		if cfg.Registry != nil && cfg.StakeSlashSettlementV1ActivationHeight != 0 {
+			if err := cfg.Registry.ConfigureStakeSlashSettlementV1(
+				m.Genesis, cfg.StakeSlashSettlementV1ActivationHeight,
+			); err != nil {
+				collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
+				log.Error("stake slash settlement v1 activation binding failed", "err", err)
 			}
 		}
 	}
@@ -558,6 +582,12 @@ func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logg
 		mintByKey:              make(map[string]*adminMintReq),
 		store:                  cfg.Store,
 		adminMintStore:         adminMintStore,
+	}
+	if collateralMigrationSetupErr != nil {
+		e.halted.Store(true)
+		e.startupErr = collateralMigrationSetupErr
+		e.log.Error("stake collateral migration configuration invalid; consensus halted", "err", collateralMigrationSetupErr)
+		return e
 	}
 	if cfg.RehearsalFinalityV2Height != 0 && cfg.MyKey != nil {
 		e.halted.Store(true)

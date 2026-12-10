@@ -269,6 +269,31 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 	// from external sources.  They are synthesized by the consensus engine
 	// only and are never routed through the public tx pipeline.  Silently
 	// accepting one here would allow inflation without any cryptographic check.
+	if tx.IsStakeSlashSettlement() {
+		for i, out := range tx.Outputs {
+			if i >= len(tx.RangeProofs) || tx.RangeProofs[i] == nil {
+				return fmt.Errorf("stake slash settlement: missing range proof for output %d", i)
+			}
+			if tx.RangeProofs[i].ValueCommit != out.AmountCommit {
+				return fmt.Errorf("stake slash settlement: range proof commitment mismatch at output %d", i)
+			}
+			verifyRange := crypto.VerifyRange
+			verifyBinding := crypto.VerifyAmountBinding
+			if hardeningActive {
+				verifyRange = crypto.VerifyRangeStrict
+				verifyBinding = crypto.VerifyAmountBindingStrict
+			}
+			ok, err := verifyRange(tx.RangeProofs[i])
+			if err != nil || !ok {
+				return fmt.Errorf("stake slash settlement: invalid range proof at output %d: %v", i, err)
+			}
+			ok, err = verifyBinding(out.AmountCommit, out.OneTimePub, out.AmountBinding)
+			if err != nil || !ok {
+				return fmt.Errorf("stake slash settlement: invalid amount binding at output %d: %v", i, err)
+			}
+		}
+		return nil
+	}
 	if len(tx.Inputs) == 0 {
 		if tx.IsStake() {
 			// Stake payloads are authenticated and applied by the

@@ -84,6 +84,23 @@ func (v VerifiedSlashBlockProof) InclusionHeight() uint64 { return v.inclusionHe
 // InclusionParentHash returns the canonical parent hash at the inclusion height.
 func (v VerifiedSlashBlockProof) InclusionParentHash() crypto.Hash32 { return v.inclusionParent }
 
+// SlashBlockEventID binds one slashable offense to its chain, height and
+// validator. The conflicting block pair is deliberately excluded so retries,
+// ordering changes or additional equivocation candidates cannot multiply a
+// monetary event.
+func SlashBlockEventID(genesis crypto.Hash32, height uint64,
+	validator crypto.ValidatorPubKey) (crypto.Hash32, error) {
+	if genesis == (crypto.Hash32{}) || height == 0 {
+		return crypto.Hash32{}, fmt.Errorf("slash block event: chain and nonzero height required")
+	}
+	if err := crypto.ValidateValidatorPublicKey(validator); err != nil {
+		return crypto.Hash32{}, fmt.Errorf("slash block event: invalid validator identity")
+	}
+	var heightBytes [8]byte
+	binary.BigEndian.PutUint64(heightBytes[:], height)
+	return crypto.HashBytes([]byte("aperod/slash/block/v1"), genesis[:], heightBytes[:], validator), nil
+}
+
 func (p SlashBlockProof) checkShape() error {
 	if len(p.First.ValidatorPub) != 32 || len(p.Second.ValidatorPub) != 32 ||
 		len(p.First.Signature) != 64 || len(p.Second.Signature) != 64 {
@@ -201,9 +218,10 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 	if bytes.Compare(firstHash[:], secondHash[:]) > 0 {
 		p.First, p.Second = p.Second, p.First
 	}
-	var height [8]byte
-	binary.BigEndian.PutUint64(height[:], first.Height)
-	eventID := crypto.HashBytes([]byte("aperod/slash/block/v1"), c.Genesis[:], height[:], first.ValidatorPub)
+	eventID, err := SlashBlockEventID(c.Genesis, first.Height, first.ValidatorPub)
+	if err != nil {
+		return fail("could not derive offense identity")
+	}
 	return VerifiedSlashBlockProof{proof: p, eventID: eventID, inclusionHeight: c.InclusionHeight,
 		inclusionParent: c.InclusionParentHash, genesis: c.Genesis}, nil
 }

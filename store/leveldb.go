@@ -1038,6 +1038,9 @@ func (d *DB) commitRawBlock(hash crypto.Hash32, height uint64, data []byte, writ
 				batch.Put(keyImageSpentKey(keyImage), []byte{0x01})
 			}
 		}
+		if err := appendCanonicalSlashBranchBodyChunks(batch, &committedBlock, height, hash); err != nil {
+			return err
+		}
 	}
 	blockKey := append(append([]byte{}, prefixBlock...), hash[:]...)
 	batch.Put(blockKey, data)

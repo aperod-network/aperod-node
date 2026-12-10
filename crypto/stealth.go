@@ -206,6 +206,15 @@ func hashToScalar(data []byte, tag string) *edwards25519.Scalar {
 	return s
 }
 
+// HashToScalar derives a canonical scalar from domain-separated input.
+// Callers must encode their fields unambiguously and use a unique tag.
+func HashToScalar(data []byte, tag string) Scalar32 {
+	s := hashToScalar(data, tag)
+	var out Scalar32
+	copy(out[:], s.Bytes())
+	return out
+}
+
 // randomScalar generates a cryptographically random Ed25519 scalar.
 func randomScalar() (*edwards25519.Scalar, error) {
 	var buf [64]byte

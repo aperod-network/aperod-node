@@ -990,6 +990,13 @@ func (s *Server) verifyDailyRegistryEvidence(
 			return fail(fmt.Errorf("configure v2 withdrawal replay: %w", err))
 		}
 	}
+	if s.stakeCollateralMigrationActivation != 0 {
+		if err := replay.ConfigureStakeCollateralMigrationV1(
+			s.stakeCollateralMigrationGenesis, s.stakeCollateralMigrationActivation,
+		); err != nil {
+			return fail(fmt.Errorf("configure collateral migration replay: %w", err))
+		}
+	}
 	if err := replay.ReplayBlockStakeTxs(block.Txs, block.Header.Height); err != nil {
 		return fail(fmt.Errorf("replay canonical stake transactions: %w", err))
 	}

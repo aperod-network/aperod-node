@@ -207,6 +207,15 @@ func (m *Mempool) Add(tx Transaction) error {
 	if tx.IsGuardianFund() || tx.IsLPoD() || tx.IsLPoDPayout() {
 		return fmt.Errorf("mempool: guardian fund transaction is consensus-synthesized only")
 	}
+	if tx.IsSlashEvidenceChunk() {
+		// The current node has no configured consensus fork or durable
+		// canonical-retention path for these chunks. Structural decoding alone
+		// must never advertise the transaction as includable.
+		return fmt.Errorf("mempool: slash evidence chunks are not consensus-enabled")
+	}
+	if tx.IsStakeSlashSettlement() {
+		return fmt.Errorf("mempool: stake slash settlement is consensus-authorized only")
+	}
 	// Security: coinbase (zero-input) transactions are synthesized exclusively
 	// by the consensus engine inside produceBlock.  Accepting one from an
 	// external caller (P2P peer, admin RPC, etc.) would let an attacker inject
@@ -498,10 +507,23 @@ func (m *Mempool) removeAVMSignerLocked(entry *mempoolEntry) {
 }
 
 // stakeExtraPubKey extracts the validator public key from a stake Extra payload.
-// Handles v1 (105-byte withdraw/partial-withdraw), v2 (173-byte deposit), and
-// v3 (237-byte deposit with one-time-key ownership proof — F-049 fix) layouts.
-// In all supported formats the 32-byte pubkey occupies bytes [1:33].
+// Handles existing stake formats and the explicit collateral-migration v1/v2
+// payloads, which store the validator key in their versioned headers.
 func stakeExtraPubKey(extra []byte) (crypto.ValidatorPubKey, error) {
+	if IsStakeCollateralMigrationExtraV2(extra) {
+		a, err := DecodeStakeCollateralMigrationExtraV2(extra)
+		if err != nil {
+			return nil, err
+		}
+		return a.PubKey, nil
+	}
+	if IsStakeCollateralMigrationExtraV1(extra) {
+		a, err := DecodeStakeCollateralMigrationExtraV1(extra)
+		if err != nil {
+			return nil, err
+		}
+		return a.PubKey, nil
+	}
 	switch len(extra) {
 	case StakePayloadSize, StakeWithdrawalPayloadSizeV2, StakePayloadSizeV2, StakePayloadSizeV3, StakePayloadSizeV4:
 		return crypto.ValidatorPubKey(extra[1:33]), nil

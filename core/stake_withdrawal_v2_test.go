@@ -78,6 +78,15 @@ func TestStakeWithdrawalV2ChainNonceExpiryRollbackAndRestart(t *testing.T) {
 	if entry.StakeNAPR != stake-amount || entry.StakeAuthNonce != 1 {
 		t.Fatal("restart lost nonce or partial stake transition")
 	}
+	maturedHeight := ((activation + PartialUnbondingBlocks + EpochLength - 1) / EpochLength) * EpochLength
+	restarted.UpdateEpoch(maturedHeight)
+	entry, _ = restarted.GetEntry(pub)
+	if len(entry.UnbondingQueue) != 0 || len(entry.MaturedUnbondingQueue) != 1 ||
+		entry.MaturedUnbondingQueue[0] != (UnbondingEntry{
+			Amount: amount, EndBlock: activation + PartialUnbondingBlocks,
+		}) {
+		t.Fatalf("replay lost the matured partial-withdrawal claim: %+v", entry)
+	}
 
 	expired := signedWithdrawalV2(t, priv, genesis, StakePartialWithdraw, amount, 1, 1, stake, activation-1)
 	if err := reg.ValidateBlockStakeTxs([]Transaction{expired}, activation); err == nil {

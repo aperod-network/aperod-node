@@ -30,6 +30,7 @@ func registryOwnershipFixture(t *testing.T) (RegistrySnapshot, string) {
 					{Amount: 90, EndBlock: EpochLength},
 					{Amount: 19, EndBlock: 2 * EpochLength},
 				},
+				MaturedUnbondingQueue: []UnbondingEntry{{Amount: 7, EndBlock: 50}},
 			},
 		},
 	}, id
@@ -52,6 +53,7 @@ func TestRegistrySnapshotOwnsPublicKeyAndQueue(t *testing.T) {
 	out := r.TakeSnapshot()
 	out.Validators[id].PubKey[0] ^= 1
 	out.Validators[id].UnbondingQueue[0].Amount++
+	out.Validators[id].MaturedUnbondingQueue[0].Amount++
 	out.Validators[id].StakeNAPR++
 	delete(out.Validators, id)
 	if !bytes.Equal(before, registryOwnershipBytes(t, r.TakeSnapshot())) {
@@ -67,6 +69,7 @@ func TestRegistryRestoreOwnsInputMapEntryKeyAndQueue(t *testing.T) {
 	parent.Validators[id].StakeNAPR++
 	parent.Validators[id].PubKey[0] ^= 1
 	parent.Validators[id].UnbondingQueue[0].Amount++
+	parent.Validators[id].MaturedUnbondingQueue[0].Amount++
 	parent.Validators["replacement"] = &ValidatorEntry{StakeNAPR: 1}
 	delete(parent.Validators, id)
 	if !bytes.Equal(before, registryOwnershipBytes(t, r.TakeSnapshot())) {
@@ -107,7 +110,7 @@ func TestRegistrySnapshotCopyPreservesFieldsAndNilSemantics(t *testing.T) {
 	for _, queue := range [][]UnbondingEntry{nil, {}} {
 		for _, pub := range []crypto.ValidatorPubKey{nil, {}} {
 			original := RegistrySnapshot{Validators: map[string]*ValidatorEntry{
-				"entry": {PubKey: pub, UnbondingQueue: queue, StakeNAPR: 99,
+				"entry": {PubKey: pub, UnbondingQueue: queue, MaturedUnbondingQueue: queue, StakeNAPR: 99,
 					Status: ValidatorUnbonding, UnbondEndBlock: 400,
 					ActivationEpoch: 2, StakeGeneration: 8, StakeAuthNonce: 6,
 					Seeded: true},
@@ -141,10 +144,12 @@ func TestRegistryRestoredBranchesConcurrentOwnership(t *testing.T) {
 				r.mu.Lock()
 				r.validators[id].PubKey[0] ^= 1
 				r.validators[id].UnbondingQueue[0].Amount++
+				r.validators[id].MaturedUnbondingQueue[0].Amount++
 				r.mu.Unlock()
 				snapshot := r.TakeSnapshot()
 				snapshot.Validators[id].PubKey[0] ^= 1
 				snapshot.Validators[id].UnbondingQueue[0].Amount++
+				snapshot.Validators[id].MaturedUnbondingQueue[0].Amount++
 			}
 		}()
 	}

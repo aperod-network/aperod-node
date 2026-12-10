@@ -137,28 +137,30 @@ const utxoCacheTTL = 90 * time.Second
 
 // Server is the JSON-RPC 2.0 HTTP server.
 type Server struct {
-	saleMigration          *store.SaleMigration
-	saleProducerReady      func() bool
-	saleFinalized          func(uint64, crypto.Hash32) bool
-	lpodMigration          *store.LPoDMigration
-	genesisVestingHeight   uint64
-	validatorAuthorityFork *core.ValidatorAuthorityFork
-	mainnetIdentity        *mainnetGenesisIdentity
-	lpodFinalized          func(uint64, crypto.Hash32) bool
-	addr                   string
-	chain                  *core.Chain
-	mempool                *core.Mempool
-	utxos                  *core.UTXOSet
-	registry               *core.ValidatorRegistry    // live PoS validator registry (optional)
-	myKey                  *crypto.LockedValidatorKey // node's own validator key for admin stake ops (optional)
-	blockStore             *store.DB                  // optional: LevelDB store for pruned-block fallback
-	chainDBExportMu        sync.Mutex
-	log                    *slog.Logger
-	mux                    *http.ServeMux
-	hub                    *Hub
-	apiKey                 string   // empty fails closed for privileged operations
-	corsOrigins            []string // empty = do not grant cross-origin browser access
-	rateLimiter            *RateLimiter
+	saleMigration                      *store.SaleMigration
+	saleProducerReady                  func() bool
+	saleFinalized                      func(uint64, crypto.Hash32) bool
+	lpodMigration                      *store.LPoDMigration
+	stakeCollateralMigrationGenesis    crypto.Hash32
+	stakeCollateralMigrationActivation uint64
+	genesisVestingHeight               uint64
+	validatorAuthorityFork             *core.ValidatorAuthorityFork
+	mainnetIdentity                    *mainnetGenesisIdentity
+	lpodFinalized                      func(uint64, crypto.Hash32) bool
+	addr                               string
+	chain                              *core.Chain
+	mempool                            *core.Mempool
+	utxos                              *core.UTXOSet
+	registry                           *core.ValidatorRegistry    // live PoS validator registry (optional)
+	myKey                              *crypto.LockedValidatorKey // node's own validator key for admin stake ops (optional)
+	blockStore                         *store.DB                  // optional: LevelDB store for pruned-block fallback
+	chainDBExportMu                    sync.Mutex
+	log                                *slog.Logger
+	mux                                *http.ServeMux
+	hub                                *Hub
+	apiKey                             string   // empty fails closed for privileged operations
+	corsOrigins                        []string // empty = do not grant cross-origin browser access
+	rateLimiter                        *RateLimiter
 
 	// utxoAudit holds the latest background UTXO-store audit result,
 	// pushed by cmd/node via SetUTXOAuditResult and served on

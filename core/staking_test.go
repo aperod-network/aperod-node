@@ -191,9 +191,9 @@ func TestStaking_PartialWithdrawAllowsMaximumUnbondHeight(t *testing.T) {
 	}
 }
 
-// TestStaking_UpdateEpoch_CleansCompletedUnbonding (#355) — UpdateEpoch must
-// drop unbonding entries whose EndBlock has been reached or passed.
-func TestStaking_UpdateEpoch_CleansCompletedUnbonding(t *testing.T) {
+// TestStaking_UpdateEpoch_RetainsMaturedUnbondingClaim moves matured claims out
+// of the live queue without discarding their accounting metadata.
+func TestStaking_UpdateEpoch_RetainsMaturedUnbondingClaim(t *testing.T) {
 	priv, pub := makeValidatorKey(t)
 
 	const genesisStake = core.MinStakeNAPR + 5_000_000_000_000
@@ -217,11 +217,14 @@ func TestStaking_UpdateEpoch_CleansCompletedUnbonding(t *testing.T) {
 		t.Error("UnbondingQueue should still contain the entry before EndBlock")
 	}
 
-	// UpdateEpoch at or after EndBlock — entry must be dropped.
+	// UpdateEpoch at or after EndBlock moves the claim out of the live queue but
+	// preserves it for audit and a future exact-outpoint settlement.
 	reg.UpdateEpoch(endBlock)
 	entryAfter, _ := reg.GetEntry(pub)
-	if len(entryAfter.UnbondingQueue) != 0 {
-		t.Errorf("UnbondingQueue should be empty after EndBlock, got %d entries", len(entryAfter.UnbondingQueue))
+	if len(entryAfter.UnbondingQueue) != 0 || len(entryAfter.MaturedUnbondingQueue) != 1 ||
+		entryAfter.MaturedUnbondingQueue[0] != (core.UnbondingEntry{Amount: withdrawAmount, EndBlock: endBlock}) {
+		t.Errorf("matured claim was not retained separately: pending=%+v matured=%+v",
+			entryAfter.UnbondingQueue, entryAfter.MaturedUnbondingQueue)
 	}
 }
 

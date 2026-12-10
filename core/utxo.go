@@ -373,6 +373,14 @@ func (s *UTXOSet) Get(txHash crypto.Hash32, outIdx uint32) *UTXO {
 	return cloneUTXO(s.utxos[UTXOKey{TxHash: txHash, OutputIndex: outIdx}])
 }
 
+// GetStaked retrieves a copy of an exact collateral output without making it
+// spendable or eligible as a ring member.
+func (s *UTXOSet) GetStaked(txHash crypto.Hash32, outIdx uint32) *UTXO {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneUTXO(s.stakedUTXOs[UTXOKey{TxHash: txHash, OutputIndex: outIdx}])
+}
+
 // GetByPubKey looks up a copy of a UTXO by its stealth one-time public key.
 // Used by TxVerifier to bind ring member AmountCommits to actual on-chain
 // UTXO commitments (C-0 fix: prevents attacker-supplied fake commitments).
@@ -617,7 +625,7 @@ func (s *UTXOSet) ApplyBlock(block *Block) error {
 			seen[canonical] = txIdx
 			continue
 		}
-		if tx.IsCoinbase() || tx.IsStake() {
+		if tx.IsCoinbase() || tx.IsStake() || tx.IsStakeSlashSettlement() {
 			continue
 		}
 		for inputIdx, inp := range tx.Inputs {
@@ -1004,6 +1012,40 @@ func (s *UTXOSet) UnmarkStaked(txHash crypto.Hash32, outIdx uint32) {
 	delete(s.stakedUTXOs, k)
 	s.utxos[k] = u
 	s.byPubKey[u.OneTimePub] = u
+}
+
+// ConsumeStakedForSlash atomically removes a staked collateral UTXO during
+// canonical slash settlement and returns a deep copy so the caller can restore
+// it via RestoreStakedFromSlash if block insertion fails.
+func (s *UTXOSet) ConsumeStakedForSlash(txHash crypto.Hash32, outIdx uint32) (*UTXO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := UTXOKey{TxHash: txHash, OutputIndex: outIdx}
+	u, ok := s.stakedUTXOs[k]
+	if !ok || u == nil {
+		return nil, fmt.Errorf("staked collateral UTXO %x:%d not found", txHash[:8], outIdx)
+	}
+	delete(s.stakedUTXOs, k)
+	return cloneUTXO(u), nil
+}
+
+// ConsumeStakedForSlashKnown removes a staked collateral UTXO during startup
+// replay without failing if a snapshot already omitted it.
+func (s *UTXOSet) ConsumeStakedForSlashKnown(txHash crypto.Hash32, outIdx uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.stakedUTXOs, UTXOKey{TxHash: txHash, OutputIndex: outIdx})
+}
+
+// RestoreStakedFromSlash reverses ConsumeStakedForSlash during rollback.
+func (s *UTXOSet) RestoreStakedFromSlash(u *UTXO) {
+	if u == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := UTXOKey{TxHash: u.TxHash, OutputIndex: u.OutputIndex}
+	s.stakedUTXOs[k] = cloneUTXO(u)
 }
 
 // IsStaked returns true if the UTXO has been burned for staking.

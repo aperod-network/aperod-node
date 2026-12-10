@@ -289,25 +289,68 @@ func TestREST_StatusReportsLocalStakeV4Schedule(t *testing.T) {
 	fixture := buildStakeServerFull(t)
 	registry := core.NewValidatorRegistry()
 	fixture.srv.SetRegistry(registry)
-	check := func(want uint64) {
+	check := func(want, wantMigration uint64) {
 		t.Helper()
 		resp := httptest.NewRecorder()
 		fixture.srv.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/status", nil))
 		var status struct {
-			Activation *uint64 `json:"stake_key_image_v4_activation_height"`
+			Activation          *uint64 `json:"stake_key_image_v4_activation_height"`
+			MigrationActivation *uint64 `json:"stake_collateral_migration_v1_activation_height"`
 		}
 		if err := json.Unmarshal(resp.Body.Bytes(), &status); err != nil {
 			t.Fatal(err)
 		}
-		if resp.Code != http.StatusOK || status.Activation == nil || *status.Activation != want {
+		if resp.Code != http.StatusOK || status.Activation == nil || *status.Activation != want ||
+			status.MigrationActivation == nil || *status.MigrationActivation != wantMigration {
 			t.Fatalf("local schedule: status %d, response %s, want activation %d", resp.Code, resp.Body.String(), want)
 		}
 	}
-	check(0)
+	check(0, 0)
 	if err := registry.ConfigureStakeKeyImageV4(42); err != nil {
 		t.Fatal(err)
 	}
-	check(42)
+	genesis := crypto.HashStr("local-stake-migration-schedule")
+	if err := registry.ConfigureStakeWithdrawalV2(genesis, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.ConfigureStakeCollateralMigrationV1(genesis, 42); err != nil {
+		t.Fatal(err)
+	}
+	check(42, 42)
+}
+
+func TestREST_StakeBroadcastRoutesCollateralMigrationToRegistry(t *testing.T) {
+	validator, pub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := crypto.GenerateWalletKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := core.StakeCollateralMigrationAuthorizationV1{
+		Genesis: crypto.HashStr("stake-migration-api-test"),
+		PubKey:  pub, Generation: 1, Nonce: 1, ExpiryHeight: 10,
+		Lots: []core.StakeCollateralMigrationLotV1{{
+			TxHash: crypto.HashStr("stake-migration-api-utxo"), Amount: 1,
+			RecoveryOneTimePub: recovery.Spend.Public,
+		}},
+	}
+	auth.Signature, err = validator.Sign(core.StakeCollateralMigrationSignMsgV1(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := core.EncodeStakeCollateralMigrationExtraV1(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := api.NewServer(":0", core.NewChain(), core.NewMempool(core.DefaultMempoolConfig()), core.NewUTXOSet(), testLogger())
+	server.SetAPIKey(testStakeAPIKey)
+	response, _ := restPost(t, server, "/api/v1/stake",
+		fmt.Sprintf(`{"tx_extra_hex":%q}`, hex.EncodeToString(extra)))
+	if response != http.StatusServiceUnavailable {
+		t.Fatalf("migration route returned HTTP %d without a registry, want 503", response)
+	}
 }
 
 func TestREST_StakeBroadcast_V4WalletCollateral(t *testing.T) {
