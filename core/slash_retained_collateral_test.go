@@ -102,6 +102,31 @@ func TestRetainedSlashCollateralUsesActualOutputsNotExitOrQueueExpiry(t *testing
 	}
 }
 
+func TestRetainedSlashCollateralCountsMaturedClaimsWithoutUnlockingThem(t *testing.T) {
+	registry, utxos, public := retainedSlashCollateralFixture(t)
+	entry := registry.TakeSnapshot().Validators[public.Hex()]
+	entry.StakeNAPR = MinStakeNAPR / 2
+	entry.MaturedUnbondingQueue = []UnbondingEntry{{
+		Amount: MinStakeNAPR / 2, EndBlock: 3,
+	}}
+	state, err := NewRetainedSlashCollateralState(
+		crypto.HashStr("matured-claim-genesis"),
+		crypto.HashStr("matured-claim-parent"),
+		100, entry, utxos.TakeSnapshot(),
+	)
+	if err != nil || state.RetainedNAPR() != MinStakeNAPR {
+		t.Fatalf("matured claim was not included in backed accounting: state=%+v err=%v", state, err)
+	}
+	entry.MaturedUnbondingQueue[0].Amount++
+	if state, err := NewRetainedSlashCollateralState(
+		crypto.HashStr("matured-claim-genesis"),
+		crypto.HashStr("matured-claim-parent"),
+		100, entry, utxos.TakeSnapshot(),
+	); err == nil || state != nil {
+		t.Fatal("matured claim exceeding retained backing was accepted")
+	}
+}
+
 func TestRetainedSlashCollateralOwnsItsPinnedSnapshotsAndRestores(t *testing.T) {
 	registry, utxos, public := retainedSlashCollateralFixture(t)
 	registrySnapshot, utxoSnapshot := registry.TakeSnapshot(), utxos.TakeSnapshot()
@@ -173,8 +198,14 @@ func TestRetainedSlashCollateralRejectsMissingAndInconsistentBacking(t *testing.
 		{"unknown-status", func(e *ValidatorEntry, _ *UTXOSnapshot) { e.Status = 255 }},
 		{"overstated-stake", func(e *ValidatorEntry, _ *UTXOSnapshot) { e.StakeNAPR++ }},
 		{"overstated-queue", func(e *ValidatorEntry, _ *UTXOSnapshot) { e.UnbondingQueue = []UnbondingEntry{{Amount: 1}} }},
+		{"overstated-matured-queue", func(e *ValidatorEntry, _ *UTXOSnapshot) {
+			e.MaturedUnbondingQueue = []UnbondingEntry{{Amount: 1}}
+		}},
 		{"queue-overflow", func(e *ValidatorEntry, _ *UTXOSnapshot) {
 			e.UnbondingQueue = []UnbondingEntry{{Amount: math.MaxUint64}}
+		}},
+		{"matured-queue-overflow", func(e *ValidatorEntry, _ *UTXOSnapshot) {
+			e.MaturedUnbondingQueue = []UnbondingEntry{{Amount: math.MaxUint64}}
 		}},
 		{"missing-staked-output", func(_ *ValidatorEntry, s *UTXOSnapshot) { s.StakedUTXOs = nil }},
 		{"duplicate-staked-output", func(_ *ValidatorEntry, s *UTXOSnapshot) { s.StakedUTXOs = append(s.StakedUTXOs, s.StakedUTXOs[0]) }},

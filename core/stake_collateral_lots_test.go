@@ -89,3 +89,60 @@ func TestLegacyRegistrySnapshotFailsCollateralCompletenessClosed(t *testing.T) {
 		t.Fatal("legacy snapshot without collateral outpoints was treated as complete")
 	}
 }
+
+func TestMaturedPartialClaimIsRetainedWhileBackingUTXOStaysStaked(t *testing.T) {
+	_, validatorPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ownerPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, txPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const amount = MinStakeNAPR + 10
+	const claim = uint64(10)
+	const maturity = uint64(200)
+	txHash := crypto.HashStr("matured-partial-stake-claim")
+	blind := crypto.BlindFactor{9}
+	commitment, err := crypto.Commit(amount, blind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oneTimePub, txPublic crypto.Point32
+	copy(oneTimePub[:], ownerPub)
+	copy(txPublic[:], txPub)
+
+	utxos := NewUTXOSet()
+	utxos.Add(&UTXO{
+		TxHash: txHash, OutputIndex: 0, OneTimePub: oneTimePub,
+		TxPubKey: txPublic, AmountCommit: commitment, BlockHeight: 1,
+	})
+	if err := utxos.MarkStaked(txHash, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	registry := NewValidatorRegistry()
+	registry.utxos = utxos
+	registry.validators[validatorPub.Hex()] = &ValidatorEntry{
+		PubKey: validatorPub, StakeNAPR: amount - claim, Status: ValidatorActive,
+		UnbondingQueue:            []UnbondingEntry{{Amount: claim, EndBlock: maturity}},
+		StakeDepositIndexComplete: true,
+		CollateralLots: []StakeCollateralLot{{
+			TxHash: txHash, OutputIndex: 0, Amount: amount, Blind: blind, DepositHeight: 1,
+		}},
+	}
+
+	registry.UpdateEpoch(maturity)
+	entry, ok := registry.GetEntry(validatorPub)
+	if !ok || len(entry.UnbondingQueue) != 0 || len(entry.MaturedUnbondingQueue) != 1 ||
+		entry.MaturedUnbondingQueue[0] != (UnbondingEntry{Amount: claim, EndBlock: maturity}) {
+		t.Fatalf("matured claim was not retained: %+v", entry)
+	}
+	if !utxos.IsStaked(txHash, 0) || utxos.Get(txHash, 0) != nil {
+		t.Fatal("maturity metadata incorrectly unlocked the backing UTXO")
+	}
+}

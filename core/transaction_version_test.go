@@ -1,9 +1,12 @@
 package core_test
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/aperod/aperod/core"
+	"github.com/aperod/aperod/crypto"
 )
 
 func TestRingCTV4ActivationBoundary(t *testing.T) {
@@ -77,6 +80,99 @@ func TestRingCTAmountBindingActivationBoundary(t *testing.T) {
 	}
 	if err := core.ValidateTxVersionAtHeight(bound, activation, 1, 0, 100, activation); err == nil {
 		t.Fatal("amount-binding version accepted without an active CLSAG height")
+	}
+}
+
+func TestSlashEvidenceChunkVersionRequiresUnconfiguredForkAndPriorProofRules(t *testing.T) {
+	const (
+		clsagActivation         = uint64(10)
+		amountBindingActivation = uint64(20)
+		slashEvidenceActivation = uint64(30)
+	)
+	chunk := &core.Transaction{
+		Version: core.TxVersionSlashEvidenceChunk,
+		Inputs:  []core.RingInput{{}},
+	}
+
+	if err := core.ValidateTxVersionAtHeight(
+		chunk, slashEvidenceActivation, 1,
+		clsagActivation, clsagActivation, amountBindingActivation,
+	); err == nil {
+		t.Fatal("slash-evidence chunk accepted without an explicit activation")
+	}
+	if err := core.ValidateTxVersionAtHeight(
+		chunk, slashEvidenceActivation-1, 1,
+		clsagActivation, clsagActivation, amountBindingActivation, slashEvidenceActivation,
+	); err == nil {
+		t.Fatal("slash-evidence chunk accepted before its activation height")
+	}
+	if err := core.ValidateTxVersionAtHeight(
+		chunk, slashEvidenceActivation, 1,
+		clsagActivation, clsagActivation, amountBindingActivation, amountBindingActivation-1,
+	); err == nil {
+		t.Fatal("slash-evidence activation accepted before amount binding")
+	}
+	if err := core.ValidateTxVersionAtHeight(
+		chunk, slashEvidenceActivation, 1,
+		clsagActivation, clsagActivation, amountBindingActivation, slashEvidenceActivation,
+	); err != nil {
+		t.Fatalf("properly gated slash-evidence version rejected: %v", err)
+	}
+}
+
+func TestSlashEvidenceChunkTransactionRejectsMalformedExtra(t *testing.T) {
+	tx := core.Transaction{
+		Version: core.TxVersionSlashEvidenceChunk,
+		Extra:   []byte("not-a-branch-chunk"),
+		Inputs:  []core.RingInput{{}},
+		Outputs: []core.Output{{}},
+	}
+	if err := tx.Validate(); err == nil || !strings.Contains(err.Error(), "slash evidence chunk transaction") {
+		t.Fatal("malformed slash-evidence transaction payload was accepted")
+	}
+}
+
+func TestSlashEvidenceChunkTransactionUsesBoundedChunkPayload(t *testing.T) {
+	var evidenceID crypto.Hash32
+	evidenceID[0] = 9
+	block := core.Block{
+		Header: core.BlockHeader{
+			Height:     9,
+			Timestamp:  1_700_000_009,
+			MerkleRoot: crypto.HashStr("transaction carrier test"),
+		},
+		Txs: []core.Transaction{{Extra: bytes.Repeat([]byte{0x33}, core.MaxSlashBranchChunkBytes+1)}},
+	}
+	chunks, err := core.SplitSlashBranchBody(evidenceID, block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := chunks[0].MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := core.Transaction{
+		Version: core.TxVersionSlashEvidenceChunk,
+		Extra:   extra,
+		Inputs:  []core.RingInput{{}},
+		Outputs: []core.Output{{}},
+	}
+	if err := tx.Validate(); err == nil || !strings.Contains(err.Error(), "amount-bound output") {
+		t.Fatalf("well-formed chunk did not reach standard amount-binding checks: %v", err)
+	}
+}
+
+func TestSlashEvidenceChunkTransactionIsNotAdmittedToCurrentMempool(t *testing.T) {
+	pool := core.NewMempool(core.DefaultMempoolConfig())
+	tx := core.Transaction{
+		Version: core.TxVersionSlashEvidenceChunk,
+		Inputs:  []core.RingInput{{}},
+	}
+	if err := pool.Add(tx); err == nil {
+		t.Fatal("slash-evidence chunk entered a mempool without consensus retention")
+	}
+	if pool.Count() != 0 {
+		t.Fatal("rejected slash-evidence chunk changed the mempool")
 	}
 }
 

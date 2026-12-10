@@ -2070,6 +2070,26 @@ func run() error {
 				return err
 			}
 		}
+		if cfg.Consensus.StakeCollateralMigrationV1ActivationHeight != 0 {
+			if lpodMigration == nil {
+				return fmt.Errorf("stake collateral migration activation requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureStakeCollateralMigrationV1(
+				lpodMigration.Genesis, cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
+			); err != nil {
+				return err
+			}
+		}
+		if cfg.Consensus.StakeSlashSettlementV1ActivationHeight != 0 {
+			if lpodMigration == nil {
+				return fmt.Errorf("stake slash settlement activation requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureStakeSlashSettlementV1(
+				lpodMigration.Genesis, cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
+			); err != nil {
+				return err
+			}
+		}
 		if cfg.Consensus.StakeKeyImageV4ActivationHeight != 0 {
 			if err := registry.ConfigureStakeKeyImageV4(cfg.Consensus.StakeKeyImageV4ActivationHeight); err != nil {
 				return err
@@ -2977,6 +2997,26 @@ func run() error {
 				return err
 			}
 		}
+		if cfg.Consensus.StakeCollateralMigrationV1ActivationHeight != 0 {
+			if lpodMigration == nil {
+				return fmt.Errorf("stake collateral migration activation requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureStakeCollateralMigrationV1(
+				lpodMigration.Genesis, cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
+			); err != nil {
+				return err
+			}
+		}
+		if cfg.Consensus.StakeSlashSettlementV1ActivationHeight != 0 {
+			if lpodMigration == nil {
+				return fmt.Errorf("stake slash settlement activation requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureStakeSlashSettlementV1(
+				lpodMigration.Genesis, cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
+			); err != nil {
+				return err
+			}
+		}
 	}
 	if registry == nil {
 		registry = core.NewValidatorRegistry()
@@ -3002,32 +3042,35 @@ func run() error {
 		return fmt.Errorf("development fund startup safety: %w", err)
 	}
 	engine = consensus.NewEngine(consensus.Config{
-		ValidatorAuthorityFork:              authorityFork,
-		FinalityMigration:                   finalityMigration,
-		FinalityMigrationTrustAuthorities:   finalityMigrationTrustAuthorities,
-		LPoDMigration:                       lpodMigration,
-		LPoDDailyUpgradeHeight:              cfg.Consensus.LPoDDailyUpgradeHeight,
-		LPoDValidatorDailyUpgradeHeight:     cfg.Consensus.LPoDValidatorDailyUpgradeHeight,
-		SaleMigration:                       saleMigration,
-		GenesisVestingActivationHeight:      cfg.Consensus.GenesisVestingActivationHeight,
-		GenesisVestingFunding:               genesisVestingFunding,
-		BlockTime:                           cfg.Consensus.BlockTime,
-		BFTThreshold:                        genesisConfig.BFTThreshold,
-		Validators:                          validators,
-		Registry:                            registry,
-		MyKey:                               consensusMyKey,
-		RequireDurableProposalSigning:       true,
-		RewardAddress:                       cfg.Consensus.RewardAddress,
-		StopProducingAtHeight:               cfg.Consensus.StopProducingAtHeight,
-		BlockRewardNAPR:                     cfg.Consensus.BlockRewardNAPR,
-		StakingPoolNAPR:                     cfg.Consensus.StakingPoolNAPR,
-		TailRewardNAPR:                      cfg.Consensus.TailRewardNAPR,
-		Store:                               db,
-		OracleURL:                           cfg.Consensus.OracleURL,
-		OracleMaxDeviation:                  cfg.Consensus.OracleMaxDeviation,
-		RingCTV4ActivationHeight:            cfg.Consensus.RingCTV4ActivationHeight,
-		RingCTCLSAGActivationHeight:         cfg.Consensus.RingCTCLSAGActivationHeight,
-		RingCTAmountBindingActivationHeight: cfg.Consensus.RingCTAmountBindingActivationHeight,
+		ValidatorAuthorityFork:                     authorityFork,
+		FinalityMigration:                          finalityMigration,
+		FinalityMigrationTrustAuthorities:          finalityMigrationTrustAuthorities,
+		LPoDMigration:                              lpodMigration,
+		LPoDDailyUpgradeHeight:                     cfg.Consensus.LPoDDailyUpgradeHeight,
+		LPoDValidatorDailyUpgradeHeight:            cfg.Consensus.LPoDValidatorDailyUpgradeHeight,
+		StakeCollateralMigrationV1ActivationHeight: cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
+		StakeSlashSettlementV1ActivationHeight:     cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
+		ViewChangeActivationHeight:                 cfg.Consensus.ViewChangeActivationHeight,
+		SaleMigration:                              saleMigration,
+		GenesisVestingActivationHeight:             cfg.Consensus.GenesisVestingActivationHeight,
+		GenesisVestingFunding:                      genesisVestingFunding,
+		BlockTime:                                  cfg.Consensus.BlockTime,
+		BFTThreshold:                               genesisConfig.BFTThreshold,
+		Validators:                                 validators,
+		Registry:                                   registry,
+		MyKey:                                      consensusMyKey,
+		RequireDurableProposalSigning:              true,
+		RewardAddress:                              cfg.Consensus.RewardAddress,
+		StopProducingAtHeight:                      cfg.Consensus.StopProducingAtHeight,
+		BlockRewardNAPR:                            cfg.Consensus.BlockRewardNAPR,
+		StakingPoolNAPR:                            cfg.Consensus.StakingPoolNAPR,
+		TailRewardNAPR:                             cfg.Consensus.TailRewardNAPR,
+		Store:                                      db,
+		OracleURL:                                  cfg.Consensus.OracleURL,
+		OracleMaxDeviation:                         cfg.Consensus.OracleMaxDeviation,
+		RingCTV4ActivationHeight:                   cfg.Consensus.RingCTV4ActivationHeight,
+		RingCTCLSAGActivationHeight:                cfg.Consensus.RingCTCLSAGActivationHeight,
+		RingCTAmountBindingActivationHeight:        cfg.Consensus.RingCTAmountBindingActivationHeight,
 		StakedCollateralRingExclusionActivationHeight: cfg.Consensus.StakedCollateralRingExclusionActivationHeight,
 		AVMActivationHeight:                           cfg.Consensus.AVMActivationHeight,
 		AVMGasBurnActivationHeight:                    cfg.Consensus.AVMGasBurnActivationHeight,
@@ -3301,6 +3344,11 @@ func run() error {
 	}
 	if apiSrv != nil {
 		apiSrv.SetLPoDConfig(lpodMigration, engine.IsFinalizedHash)
+		if cfg.Consensus.StakeCollateralMigrationV1ActivationHeight != 0 && lpodMigration != nil {
+			apiSrv.SetStakeCollateralMigrationV1(
+				lpodMigration.Genesis, cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
+			)
+		}
 		apiSrv.SetSaleConfig(saleMigration, engine.CanSettleSale, engine.IsSaleFinalizedHash)
 		apiSrv.SetGenesisVestingConfig(cfg.Consensus.GenesisVestingActivationHeight)
 	}

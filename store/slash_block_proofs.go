@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/syndtr/goleveldb/leveldb"
+
 	"github.com/aperod/aperod/core"
 	"github.com/aperod/aperod/crypto"
 )
@@ -102,6 +104,10 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 	if err != nil {
 		return empty, err
 	}
+	evidenceID, err := core.SlashBlockEventID(rules.Genesis, proof.First.Height, proof.First.ValidatorPub)
+	if err != nil {
+		return empty, fmt.Errorf("slash block store: derive offense identity: %w", err)
+	}
 	readBody := func(hash crypto.Hash32) (core.Block, error) {
 		var block core.Block
 		raw, err := get(append(append([]byte(nil), prefixBlock...), hash[:]...))
@@ -112,6 +118,24 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 			return block, fmt.Errorf("slash block store: malformed block body: %w", err)
 		}
 		return block, nil
+	}
+	readCandidateBody := func(header core.BlockHeader, hash crypto.Hash32) (core.Block, error) {
+		authority := rules.AuthorityFork.Authority(header.ValidatorPub, header.Height)
+		if header.MatchesCanonicalIndexHash(anchorHash, authority) {
+			return readBody(anchorHash)
+		}
+		raw, err := get(append(append([]byte(nil), prefixBlock...), hash[:]...))
+		if err == nil {
+			var block core.Block
+			if err := json.Unmarshal(raw, &block); err != nil {
+				return block, fmt.Errorf("slash block store: malformed candidate block body: %w", err)
+			}
+			return block, nil
+		}
+		if err != leveldb.ErrNotFound {
+			return core.Block{}, fmt.Errorf("slash block store: read candidate block body: %w", err)
+		}
+		return readCanonicalSlashBranchBody(snapshot, evidenceID, hash)
 	}
 	parent, err := readBody(parentHash)
 	if err != nil {
@@ -137,14 +161,11 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 		Committee: committee.Validators, AuthorityFork: rules.AuthorityFork,
 		ValidateCandidate: func(expectedParent crypto.Hash32, header core.BlockHeader) error {
 			hash := header.Hash()
-			authority := rules.AuthorityFork.Authority(header.ValidatorPub, header.Height)
-			if header.MatchesCanonicalIndexHash(anchorHash, authority) {
-				hash = anchorHash
-			}
-			candidate, err := readBody(hash)
+			candidate, err := readCandidateBody(header, hash)
 			if err != nil {
 				return err
 			}
+			authority := rules.AuthorityFork.Authority(header.ValidatorPub, header.Height)
 			if expectedParent != parentHash || candidate.Header.Hash() != header.Hash() ||
 				candidate.Header.Version != header.Version || candidate.Header.WitnessRoot != header.WitnessRoot ||
 				!bytes.Equal(candidate.Header.Signature, header.Signature) {

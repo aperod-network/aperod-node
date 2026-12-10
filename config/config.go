@@ -624,6 +624,17 @@ type ConsensusConfig struct {
 	// must use the same future height on every validator; zero leaves legacy
 	// deposit formats enabled.
 	StakeKeyImageV4ActivationHeight uint64 `yaml:"stake_key_image_v4_activation_height"`
+	// StakeCollateralMigrationV1ActivationHeight enables owner-authorized
+	// retained-collateral recovery metadata. Zero keeps migration transactions
+	// disabled; monetary slash settlement is a separate protocol transition.
+	StakeCollateralMigrationV1ActivationHeight uint64 `yaml:"stake_collateral_migration_v1_activation_height"`
+	// StakeSlashSettlementV1ActivationHeight enables canonical batched 10%
+	// collateral slash settlement (TxVersionStakeSlashSettlement = 17). Zero
+	// keeps monetary slash settlement disabled until coordinated activation.
+	StakeSlashSettlementV1ActivationHeight uint64 `yaml:"stake_slash_settlement_v1_activation_height"`
+	// ViewChangeActivationHeight enables BFT round-change certificates with
+	// prepared-lock safety enforcement. Zero keeps view-change disabled.
+	ViewChangeActivationHeight uint64 `yaml:"view_change_activation_height"`
 	// SaleMigrationFile is a local signed checkpoint and disjoint allocation
 	// witness. Empty disables sales; it is not an amount or payment-server flag.
 	SaleMigrationFile string `yaml:"sale_migration_file"`
@@ -1058,6 +1069,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Consensus.LPoDValidatorDailyUpgradeHeight > 0 && c.Consensus.LPoDMigrationFile == "" {
 		return fmt.Errorf("lpod_validator_daily_upgrade_height requires a canonical LPoD migration")
+	}
+	if c.Consensus.StakeCollateralMigrationV1ActivationHeight > 0 && c.Consensus.LPoDMigrationFile == "" {
+		return fmt.Errorf("stake_collateral_migration_v1_activation_height requires a canonical LPoD migration")
+	}
+	if c.Consensus.StakeSlashSettlementV1ActivationHeight > 0 {
+		if c.Consensus.LPoDMigrationFile == "" {
+			return fmt.Errorf("stake_slash_settlement_v1_activation_height requires a canonical LPoD migration")
+		}
+		if c.Consensus.StakeCollateralMigrationV1ActivationHeight == 0 ||
+			c.Consensus.StakeSlashSettlementV1ActivationHeight < c.Consensus.StakeCollateralMigrationV1ActivationHeight {
+			return fmt.Errorf("stake_slash_settlement_v1_activation_height requires non-later stake_collateral_migration_v1_activation_height")
+		}
 	}
 	if c.Consensus.LPoDValidatorDailyUpgradeHeight > 0 &&
 		c.Consensus.LPoDDailyUpgradeHeight > c.Consensus.LPoDValidatorDailyUpgradeHeight {

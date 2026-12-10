@@ -19,6 +19,13 @@ func (s *Server) SetLPoDConfig(m *store.LPoDMigration, finalized func(uint64, cr
 	s.lpodMigration, s.lpodFinalized = m, finalized
 }
 
+// SetStakeCollateralMigrationV1 records the same explicit activation binding
+// used by consensus so diagnostic replay validates owner-authorized migrations.
+func (s *Server) SetStakeCollateralMigrationV1(genesis crypto.Hash32, activation uint64) {
+	s.stakeCollateralMigrationGenesis = genesis
+	s.stakeCollateralMigrationActivation = activation
+}
+
 func (s *Server) restLPoDPool(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "GET only")

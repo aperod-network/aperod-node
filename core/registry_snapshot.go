@@ -4,8 +4,9 @@ package core
 // The utxos pointer cannot be serialized and must be re-wired via
 // SetUTXOSet after RestoreFromSnapshot.
 type RegistrySnapshot struct {
-	Validators     map[string]*ValidatorEntry `json:"validators"`
-	DynamicMinNAPR uint64                     `json:"dynamic_min_napr"`
+	Validators     map[string]*ValidatorEntry     `json:"validators"`
+	DynamicMinNAPR uint64                         `json:"dynamic_min_napr"`
+	SlashedEvents  map[string]*SlashedEventRecord `json:"slashed_events,omitempty"`
 }
 
 // TakeSnapshot captures the current state of the registry.
@@ -16,6 +17,7 @@ func (r *ValidatorRegistry) TakeSnapshot() RegistrySnapshot {
 	return RegistrySnapshot{
 		Validators:     deepCopyValidators(r.validators),
 		DynamicMinNAPR: r.dynamicMinNAPR,
+		SlashedEvents:  encodeSlashedEventsSnapshot(r.slashedEvents),
 	}
 }
 
@@ -33,4 +35,5 @@ func (r *ValidatorRegistry) RestoreFromSnapshot(snap RegistrySnapshot) {
 	defer r.mu.Unlock()
 	r.validators = deepCopyValidators(snap.Validators)
 	r.dynamicMinNAPR = snap.DynamicMinNAPR
+	r.slashedEvents = decodeSlashedEventsSnapshot(snap.SlashedEvents)
 }
