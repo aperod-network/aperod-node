@@ -413,6 +413,97 @@ func TestLPoDAuditDailyUsesStoredBlockHintForPrunedSearchProbe(t *testing.T) {
 	}
 }
 
+func TestLPoDAuditDailyPruneCursorOutsideCertifiedWindow(t *testing.T) {
+	restore := api.OverrideLPoDDailyMaxBlocksForTest(8)
+	t.Cleanup(restore)
+
+	t.Run("stale prune cursor below certified floor does not block daily audit", func(t *testing.T) {
+		srv, db, hashes, path := dailyAuditCompleteFixture(t)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rawDB, err := leveldb.OpenFile(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// cert.Height=14, lpodDailyMaxBlocks=8 => certifiedFloor=8 > pruneCursor+1=6.
+		if err := rawDB.Put(append([]byte("b/"), hashes[5][:]...), []byte(`{"pruned":true}`), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testutil.CleanupClose(t, db) })
+		srv.SetStore(db)
+		var pruneCursor [8]byte
+		binary.LittleEndian.PutUint64(pruneCursor[:], 5)
+		if err := db.PutMeta("prune_cursor", pruneCursor[:]); err != nil {
+			t.Fatal(err)
+		}
+		certHash := hashes[14]
+		if err := db.SaveFinalityCertificate(store.FinalityCertificate{
+			Version: 1, Height: 14, BlockHash: certHash, Votes: []store.FinalityVote{{Signature: []byte{1}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLPoDConfig(nil, func(height uint64, hash crypto.Hash32) bool {
+			return height == 14 && hash == certHash
+		})
+		code, body := dailyAuditGet(t, srv, "/api/v1/lpod/audit/daily?date=2024-01-02")
+		coverage, _ := body["coverage"].(map[string]interface{})
+		if code != http.StatusOK || body["status"] != "complete" || coverage["blocks"] != float64(2) {
+			t.Fatalf("stale prune cursor below certified floor must not block daily audit: status=%d body=%#v", code, body)
+		}
+	})
+
+	t.Run("prune cursor at or above certified floor still fails closed on incomplete metadata", func(t *testing.T) {
+		srv, db, hashes, path := dailyAuditCompleteFixture(t)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rawDB, err := leveldb.OpenFile(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// cert.Height=14, lpodDailyMaxBlocks=8 => certifiedFloor=8 <= pruneCursor+1=9.
+		if err := rawDB.Put(append([]byte("b/"), hashes[8][:]...), []byte(`{"pruned":true}`), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { testutil.CleanupClose(t, db) })
+		srv.SetStore(db)
+		var pruneCursor [8]byte
+		binary.LittleEndian.PutUint64(pruneCursor[:], 8)
+		if err := db.PutMeta("prune_cursor", pruneCursor[:]); err != nil {
+			t.Fatal(err)
+		}
+		certHash := hashes[14]
+		if err := db.SaveFinalityCertificate(store.FinalityCertificate{
+			Version: 1, Height: 14, BlockHash: certHash, Votes: []store.FinalityVote{{Signature: []byte{1}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		srv.SetLPoDConfig(nil, func(height uint64, hash crypto.Hash32) bool {
+			return height == 14 && hash == certHash
+		})
+		code, body := dailyAuditGet(t, srv, "/api/v1/lpod/audit/daily?date=2024-01-02")
+		if code != http.StatusOK || body["status"] != "incomplete" ||
+			!containsText(body["reason"].(string), "prune cursor timestamp metadata unavailable") {
+			t.Fatalf("prune cursor inside certified window must fail closed: status=%d body=%#v", code, body)
+		}
+	})
+}
+
 func TestLPoDAuditDailyFailsClosedWhenPruneCursorPassedOpening(t *testing.T) {
 	srv, db, hashes, _ := dailyAuditCompleteFixture(t)
 	certHash := hashes[14]

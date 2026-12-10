@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	lpodDailyMaxBlocks  = uint64(40000)
 	lpodDailyMaxEntries = 100000
 	lpodDailyWorkBudget = 20 * time.Second
 )
+
+var lpodDailyMaxBlocks = uint64(40000)
 
 type lpodDailyPosition struct {
 	ID                  string `json:"id"`
@@ -292,20 +293,9 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		fail("prune cursor overflows searchable height")
 		return
 	}
-	if pruneCursorRaw != nil {
-		if pruneCursor > cert.Height {
-			fail("prune cursor is beyond the certified range")
-			return
-		}
-		cursorTimestamp, timestampErr := readTimestampProbe(pruneCursor)
-		if timestampErr != nil {
-			fail(fmt.Sprintf("prune cursor timestamp metadata unavailable: %s", timestampErr))
-			return
-		}
-		if !time.Unix(0, cursorTimestamp).Before(start) {
-			fail("prune cursor has reached the opening interval; its anchor may be pruned")
-			return
-		}
+	if pruneCursorRaw != nil && pruneCursor > cert.Height {
+		fail("prune cursor is beyond the certified range")
+		return
 	}
 	searchFloor := pruneCursor + 1
 	certifiedWindowLimited := false
@@ -314,6 +304,17 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		if certifiedFloor > searchFloor {
 			searchFloor = certifiedFloor
 			certifiedWindowLimited = true
+		}
+	}
+	if pruneCursorRaw != nil && !certifiedWindowLimited {
+		cursorTimestamp, timestampErr := readTimestampProbe(pruneCursor)
+		if timestampErr != nil {
+			fail(fmt.Sprintf("prune cursor timestamp metadata unavailable: %s", timestampErr))
+			return
+		}
+		if !time.Unix(0, cursorTimestamp).Before(start) {
+			fail("prune cursor has reached the opening interval; its anchor may be pruned")
+			return
 		}
 	}
 	if searchFloor > cert.Height {
