@@ -126,7 +126,7 @@ func TestSignedStakeRejectsClosedKeyImageIndexAndRecovers(t *testing.T) {
 	}
 	t.Cleanup(func() { closeKeyImageTestDB(t, db) })
 	set := core.NewUTXOSetWithDB(db)
-	tx, image := makeStakeKeyImageV4TestTx(t, set)
+	tx, image, _ := makeStakeKeyImageV4TestTx(t, set)
 	registry := core.NewValidatorRegistry()
 	registry.SetUTXOSet(set)
 	if err := registry.ConfigureStakeKeyImageV4(10); err != nil {

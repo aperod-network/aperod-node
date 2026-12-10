@@ -249,13 +249,24 @@ def run_policy_fixture(exit_code, counter, restart_prevent=False):
     run("systemctl", "daemon-reload")
     run("systemctl", "start", "aperod-restart-policy-fixture.service", ok=False)
 
+
+def read_counter(path):
+    # The shell creates the counter before writing its first digit. A concurrent
+    # read can observe that brief empty-file window; keep polling instead of
+    # treating it as an integer or failing the lifecycle test prematurely.
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 try:
     run_policy_fixture(1, transient_count)
     for _ in range(30):
-        if transient_count.exists() and int(transient_count.read_text().strip()) >= 2:
+        if read_counter(transient_count) >= 2:
             break
         time.sleep(0.2)
-    assert transient_count.exists() and int(transient_count.read_text().strip()) >= 2, \
+    assert read_counter(transient_count) >= 2, \
         "systemd did not retry a transient failure"
     assert run("systemctl", "is-active", "aperod-restart-policy-fixture.service").stdout.strip() == "active"
     proof("systemd retries a transient failure and the fixture recovers")
@@ -271,7 +282,7 @@ try:
 
     run_policy_fixture(78, permanent_count, restart_prevent=True)
     time.sleep(2.5)
-    assert permanent_count.read_text().strip() == "1", \
+    assert read_counter(permanent_count) == 1, \
         "systemd restarted the permanent EX_CONFIG refusal"
     assert run("systemctl", "show", "aperod-restart-policy-fixture.service",
                "-p", "NRestarts", "--value").stdout.strip() == "0"

@@ -172,6 +172,54 @@ func TestCandidateValidationRejectsResignedInvalidTransferBeforeEvidence(t *test
 	}
 }
 
+func TestIncomingInvalidConflictingCandidateIsNotRecordedAsSlashEvidence(t *testing.T) {
+	e, db, private, proof, _ := fundedCandidateFixture(t)
+	e.cfg.OnCanonicalBlock = func(_ *core.Block, _ *avm.PreparedBlock) error { return nil }
+
+	raw, err := db.GetRawBlock(proof.First.Hash())
+	testutil.NoError(t, err)
+	var accepted core.Block
+	testutil.NoError(t, json.Unmarshal(raw, &accepted))
+	if err := e.handleIncomingBlock(&accepted); err != nil {
+		t.Fatalf("accept valid canonical block: %v", err)
+	}
+	if tip := e.chain.Tip(); tip == nil || tip.Hash() != accepted.Hash() {
+		t.Fatal("valid block did not become the canonical tip")
+	}
+
+	// Make a distinct, validly signed header for the same proposal slot, but
+	// leave the transaction invalid. Detection may classify it as an
+	// unverified conflict; it must never replace or supplement the accepted
+	// slot used to construct slash evidence.
+	raw, err = db.GetRawBlock(proof.Second.Hash())
+	testutil.NoError(t, err)
+	var rejected core.Block
+	testutil.NoError(t, json.Unmarshal(raw, &rejected))
+	rejected.Txs[0].Fee++
+	rejected.Header.MerkleRoot = core.MerkleRoot(rejected.Txs)
+	testutil.NoError(t, rejected.Header.Sign(private))
+	if rejected.Hash() == accepted.Hash() {
+		t.Fatal("conflicting candidate did not produce a distinct header hash")
+	}
+	if err := e.handleIncomingBlock(&rejected); err == nil {
+		t.Fatal("invalid conflicting candidate was accepted")
+	}
+
+	if tip := e.chain.Tip(); tip == nil || tip.Hash() != accepted.Hash() {
+		t.Fatal("rejected conflict changed the canonical tip")
+	}
+	e.slashing.mu.Lock()
+	defer e.slashing.mu.Unlock()
+	key := evidenceKey{
+		height: accepted.Header.Height, round: accepted.Header.Round,
+		parentHash: accepted.Header.PrevHash, pubHex: accepted.Header.ValidatorPub.ID(),
+	}
+	slot, ok := e.slashing.seen[key]
+	if !ok || slot.hash != accepted.Hash() || len(e.slashing.seen) != 1 {
+		t.Fatal("rejected candidate changed the accepted slash-evidence slot")
+	}
+}
+
 func TestCandidateValidationRefusesWrongStateAndLegacyOracle(t *testing.T) {
 	e, db, _, proof, _ := fundedCandidateFixture(t)
 	raw, err := db.GetRawBlock(proof.First.Hash())

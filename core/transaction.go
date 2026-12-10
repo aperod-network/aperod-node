@@ -80,6 +80,13 @@ const (
 	TxVersionAmountBinding TxVersion = 13
 	// TxVersionAVMAmountBinding (wire version 14) carries AVM in the same format.
 	TxVersionAVMAmountBinding TxVersion = 14
+	// TxVersionSlashEvidenceChunk carries one fee-bearing, amount-bound branch
+	// body chunk. Consensus activation is deliberately not configured yet.
+	TxVersionSlashEvidenceChunk TxVersion = 16
+	// TxVersionStakeSlashSettlement settles one canonical batch of a 10%
+	// validator collateral slash, burning the penalty and returning the
+	// owner-spendable remainder. Consensus activation is disabled by default.
+	TxVersionStakeSlashSettlement TxVersion = 17
 )
 
 // Transaction is the core unit of value transfer in Aperod.
@@ -200,7 +207,7 @@ func (tx *Transaction) Hash() crypto.Hash32 {
 // replay, except for the explicitly distinct Guardian protocol allocation.
 // Coinbase transactions skip ring signature and range proof requirements.
 func (tx *Transaction) IsCoinbase() bool {
-	return tx != nil && len(tx.Inputs) == 0 && !tx.IsGuardianFund() && !tx.IsLPoD() && !tx.IsLPoDPosition() && !tx.IsLPoDPayout() && !tx.IsSale()
+	return tx != nil && len(tx.Inputs) == 0 && !tx.IsGuardianFund() && !tx.IsLPoD() && !tx.IsLPoDPosition() && !tx.IsLPoDPayout() && !tx.IsSale() && !tx.IsStakeSlashSettlement()
 }
 
 // IsStake returns true if this is a validator stake deposit or withdrawal.
@@ -216,7 +223,32 @@ func (tx *Transaction) IsAVM() bool {
 
 // UsesAmountBinding reports whether the selected wire version binds encrypted amounts.
 func (tx *Transaction) UsesAmountBinding() bool {
-	return tx != nil && (tx.Version == TxVersionAmountBinding || tx.Version == TxVersionAVMAmountBinding)
+	return tx != nil && (tx.Version == TxVersionAmountBinding ||
+		tx.Version == TxVersionAVMAmountBinding || tx.Version == TxVersionSlashEvidenceChunk)
+}
+
+// IsSlashEvidenceChunk identifies a normal signed transfer carrying one
+// bounded branch-body chunk in Extra. It is not a slash receipt or debit.
+func (tx *Transaction) IsSlashEvidenceChunk() bool {
+	return tx != nil && tx.Version == TxVersionSlashEvidenceChunk
+}
+
+// IsStakeSlashSettlement identifies a canonical collateral slash settlement
+// batch transaction.
+func (tx *Transaction) IsStakeSlashSettlement() bool {
+	return tx != nil && tx.Version == TxVersionStakeSlashSettlement
+}
+
+// SlashBurnAmount returns the exact nAPRO burned by a slash settlement batch.
+func (tx *Transaction) SlashBurnAmount() (uint64, bool, error) {
+	if !tx.IsStakeSlashSettlement() {
+		return 0, false, nil
+	}
+	payload, err := decodeStakeSlashSettlementTransactionV1(*tx)
+	if err != nil {
+		return 0, false, err
+	}
+	return payload.BatchBurnNAPR, true, nil
 }
 
 // IsGuardianFund identifies the dedicated, protocol-locked nominal-supply
@@ -226,7 +258,8 @@ func (tx *Transaction) IsGuardianFund() bool { return tx != nil && tx.Version ==
 // UsesCLSAG reports whether the selected wire version uses CLSAG spend proofs.
 func (tx *Transaction) UsesCLSAG() bool {
 	return tx != nil && (tx.Version == TxVersionCLSAG || tx.Version == TxVersionAVM ||
-		tx.Version == TxVersionAmountBinding || tx.Version == TxVersionAVMAmountBinding)
+		tx.Version == TxVersionAmountBinding || tx.Version == TxVersionAVMAmountBinding ||
+		tx.Version == TxVersionSlashEvidenceChunk)
 }
 
 // Validate checks structural validity of the transaction.
@@ -236,9 +269,14 @@ func (tx *Transaction) Validate() error {
 		return fmt.Errorf("tx version 0 is invalid")
 	}
 	switch tx.Version {
-	case TxVersionBase, TxVersionGameAsset, TxVersionStake, TxVersionCommitmentBinding, TxVersionCLSAG, TxVersionAVM, TxVersionGuardianFund, TxVersionAmountBinding, TxVersionAVMAmountBinding, TxVersionLPoD, TxVersionLPoDPosition, TxVersionLPoDPayout, TxVersionSale, TxVersionLPoDTopUp, TxVersionLPoDRecovery:
+	case TxVersionBase, TxVersionGameAsset, TxVersionStake, TxVersionCommitmentBinding, TxVersionCLSAG, TxVersionAVM, TxVersionGuardianFund, TxVersionAmountBinding, TxVersionAVMAmountBinding, TxVersionSlashEvidenceChunk, TxVersionStakeSlashSettlement, TxVersionLPoD, TxVersionLPoDPosition, TxVersionLPoDPayout, TxVersionSale, TxVersionLPoDTopUp, TxVersionLPoDRecovery:
 	default:
 		return fmt.Errorf("unsupported tx version %d", tx.Version)
+	}
+
+	if tx.IsStakeSlashSettlement() {
+		_, err := decodeStakeSlashSettlementTransactionV1(*tx)
+		return err
 	}
 
 	if tx.IsLPoD() {
@@ -291,6 +329,14 @@ func (tx *Transaction) Validate() error {
 	// v3 payload (237 bytes): StakeDeposit with one-time-key ownership proof
 	// v4 payload (301 bytes): StakeDeposit with a key-image DLEQ proof
 	if tx.IsStake() {
+		if IsStakeCollateralMigrationExtraV2(tx.Extra) {
+			_, err := decodeStakeCollateralMigrationTransactionV2(*tx)
+			return err
+		}
+		if IsStakeCollateralMigrationExtraV1(tx.Extra) {
+			_, err := decodeStakeCollateralMigrationTransactionV1(*tx)
+			return err
+		}
 		extraLen := len(tx.Extra)
 		if extraLen != StakePayloadSize && extraLen != StakeWithdrawalPayloadSizeV2 && extraLen != StakePayloadSizeV2 && extraLen != StakePayloadSizeV3 && extraLen != StakePayloadSizeV4 {
 			return fmt.Errorf("stake tx: extra must be %d bytes (withdraw) or %d, %d, or %d bytes (deposit), got %d",
@@ -337,7 +383,14 @@ func (tx *Transaction) Validate() error {
 	if len(tx.Outputs) > 16 {
 		return fmt.Errorf("tx has too many outputs: %d (max 16)", len(tx.Outputs))
 	}
-	if len(tx.Extra) > 255 {
+	if tx.IsSlashEvidenceChunk() {
+		if len(tx.Extra) > MaxSlashBranchChunkEncodedBytes {
+			return fmt.Errorf("slash evidence chunk transaction extra exceeds %d bytes", MaxSlashBranchChunkEncodedBytes)
+		}
+		if _, err := DecodeSlashBranchBodyChunk(tx.Extra); err != nil {
+			return fmt.Errorf("slash evidence chunk transaction: %w", err)
+		}
+	} else if len(tx.Extra) > 255 {
 		return fmt.Errorf("tx extra too large: %d bytes (max 255)", len(tx.Extra))
 	}
 	for i := range tx.Outputs {
@@ -467,6 +520,39 @@ func ValidateTxVersionAtHeight(tx *Transaction, height, ringCTV4ActivationHeight
 	if len(activations) > 2 {
 		amountBindingHeight = activations[2]
 	}
+	slashEvidenceHeight := uint64(0)
+	if len(activations) > 3 {
+		slashEvidenceHeight = activations[3]
+	}
+	slashSettlementHeight := uint64(0)
+	if len(activations) > 4 {
+		slashSettlementHeight = activations[4]
+	}
+	if tx.IsStakeSlashSettlement() {
+		if slashSettlementHeight == 0 || height < slashSettlementHeight {
+			return fmt.Errorf("stake slash settlement transaction version %d is not active", tx.Version)
+		}
+		if amountBindingHeight == 0 || height < amountBindingHeight {
+			return fmt.Errorf("stake slash settlement requires active amount binding")
+		}
+		if slashSettlementHeight < amountBindingHeight || clsagHeight == 0 ||
+			slashSettlementHeight < clsagHeight {
+			return fmt.Errorf("stake slash settlement activation must follow CLSAG and amount binding")
+		}
+		return tx.Validate()
+	}
+	if tx.IsSlashEvidenceChunk() {
+		if slashEvidenceHeight == 0 || height < slashEvidenceHeight {
+			return fmt.Errorf("slash evidence chunk transaction version %d is not active", tx.Version)
+		}
+		if amountBindingHeight == 0 || height < amountBindingHeight {
+			return fmt.Errorf("slash evidence chunks require active amount binding")
+		}
+		if slashEvidenceHeight < amountBindingHeight || clsagHeight == 0 ||
+			slashEvidenceHeight < clsagHeight {
+			return fmt.Errorf("slash evidence activation must follow CLSAG and amount binding")
+		}
+	}
 	if amountBindingHeight > 0 {
 		if height >= amountBindingHeight {
 			if tx.IsAVM() {
@@ -474,7 +560,7 @@ func ValidateTxVersionAtHeight(tx *Transaction, height, ringCTV4ActivationHeight
 					return fmt.Errorf("amount-bound AVM transaction version %d is required at height %d",
 						TxVersionAVMAmountBinding, height)
 				}
-			} else if tx.Version != TxVersionAmountBinding {
+			} else if tx.Version != TxVersionAmountBinding && !tx.IsSlashEvidenceChunk() {
 				return fmt.Errorf("amount-bound transaction version %d is required at height %d",
 					TxVersionAmountBinding, height)
 			}

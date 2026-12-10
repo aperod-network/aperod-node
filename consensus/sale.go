@@ -15,11 +15,17 @@ func (e *Engine) validateVersionWithSales(tx *core.Transaction, height, activati
 		_, err := tx.SaleAuthorization()
 		return err
 	}
+	var slashSettlementActivation uint64
+	if e.cfg.Registry != nil {
+		slashSettlementActivation = e.cfg.Registry.StakeSlashSettlementV1Activation()
+	}
 	return core.ValidateTxVersionAtHeight(
 		tx, height, activation,
 		e.cfg.RingCTCLSAGActivationHeight,
 		e.cfg.AVMActivationHeight,
 		e.cfg.RingCTAmountBindingActivationHeight,
+		0, // slashEvidenceHeight (TxVersionSlashEvidenceChunk remains disabled)
+		slashSettlementActivation,
 	)
 }
 

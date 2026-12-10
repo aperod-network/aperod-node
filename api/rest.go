@@ -3276,9 +3276,11 @@ func (s *Server) restStakeBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "tx_extra_hex is not valid hex: "+err.Error())
 		return
 	}
+	collateralMigration := core.IsStakeCollateralMigrationExtraV1(extraBytes)
 	if len(extraBytes) != core.StakePayloadSizeV2 &&
 		len(extraBytes) != core.StakePayloadSizeV4 &&
-		len(extraBytes) != core.StakeWithdrawalPayloadSizeV2 {
+		len(extraBytes) != core.StakeWithdrawalPayloadSizeV2 &&
+		!collateralMigration {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported stake payload length %d", len(extraBytes)))
 		return
 	}
@@ -3318,7 +3320,8 @@ func (s *Server) restStakeBroadcast(w http.ResponseWriter, r *http.Request) {
 	var broadcast func(*core.Transaction)
 	// V4 deposits require canonical ownership/spentness and activation checks.
 	// Keep this fail-closed even on servers without a mempool admission callback.
-	if len(extraBytes) == core.StakePayloadSizeV4 || len(extraBytes) == core.StakeWithdrawalPayloadSizeV2 {
+	if len(extraBytes) == core.StakePayloadSizeV4 ||
+		len(extraBytes) == core.StakeWithdrawalPayloadSizeV2 || collateralMigration {
 		if s.registry == nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "validator registry unavailable")
 			return
@@ -3332,7 +3335,7 @@ func (s *Server) restStakeBroadcast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(extraBytes) == core.StakePayloadSizeV4 {
+	if len(extraBytes) == core.StakePayloadSizeV4 || collateralMigration {
 		s.broadcastTxMu.RLock()
 		broadcast = s.broadcastTxFn
 		s.broadcastTxMu.RUnlock()
@@ -3400,6 +3403,7 @@ func (s *Server) restStatus(w http.ResponseWriter, r *http.Request) {
 	// This is the local consensus schedule, not a claim about other peers.
 	if s.registry != nil {
 		resp["stake_key_image_v4_activation_height"] = s.registry.StakeKeyImageV4Activation()
+		resp["stake_collateral_migration_v1_activation_height"] = s.registry.StakeCollateralMigrationV1Activation()
 	}
 	if nextRestartAt := s.nextNightlyRestartAt(time.Now()); nextRestartAt != nil {
 		resp["next_restart_at"] = nextRestartAt.UTC().Format(time.RFC3339)

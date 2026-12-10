@@ -1,8 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
 	"math/bits"
+	"sort"
 )
 
 // stakeSlashPlan is a pure accounting preview, NOT evidence authorization or a
@@ -69,4 +71,82 @@ func planStakeSlash(stake uint64, locked []UnbondingEntry) (stakeSlashPlan, erro
 		return stakeSlashPlan{}, fmt.Errorf("stake slash: unallocated rounding remainder")
 	}
 	return p, nil
+}
+
+type stakeCollateralLotSlashCut struct {
+	lot       StakeCollateralLot
+	burn      uint64
+	remaining uint64
+	remainder uint64
+}
+
+// planStakeCollateralSlashLots allocates one aggregate floor-rounded 10%
+// penalty across the exact retained UTXOs. Canonical outpoint order breaks
+// equal-remainder ties, so caller order cannot change the resulting outputs.
+// This is accounting only; it does not authenticate evidence or mutate state.
+func planStakeCollateralSlashLots(
+	lots []StakeCollateralLot,
+) (exposure, burn uint64, cuts []stakeCollateralLotSlashCut, err error) {
+	if len(lots) == 0 {
+		return 0, 0, nil, fmt.Errorf("stake slash lots: retained collateral required")
+	}
+	cuts = make([]stakeCollateralLotSlashCut, len(lots))
+	seen := make(map[UTXOKey]struct{}, len(lots))
+	for i, lot := range lots {
+		if lot.TxHash == ([32]byte{}) || lot.Amount == 0 {
+			return 0, 0, nil, fmt.Errorf("stake slash lots: malformed collateral")
+		}
+		key := UTXOKey{TxHash: lot.TxHash, OutputIndex: lot.OutputIndex}
+		if _, duplicate := seen[key]; duplicate {
+			return 0, 0, nil, fmt.Errorf("stake slash lots: duplicate collateral outpoint")
+		}
+		seen[key] = struct{}{}
+		nextExposure, carry := bits.Add64(exposure, lot.Amount, 0)
+		if carry != 0 {
+			return 0, 0, nil, fmt.Errorf("stake slash lots: collateral total overflows uint64")
+		}
+		exposure = nextExposure
+		cuts[i] = stakeCollateralLotSlashCut{
+			lot: lot, burn: lot.Amount / 10, remaining: lot.Amount - lot.Amount/10,
+			remainder: lot.Amount % 10,
+		}
+	}
+	burn = exposure / 10
+	var allocated uint64
+	for _, cut := range cuts {
+		allocated += cut.burn
+	}
+	// Canonical output order is independent of caller and map iteration order.
+	sort.Slice(cuts, func(i, j int) bool {
+		if cmp := bytes.Compare(cuts[i].lot.TxHash[:], cuts[j].lot.TxHash[:]); cmp != 0 {
+			return cmp < 0
+		}
+		return cuts[i].lot.OutputIndex < cuts[j].lot.OutputIndex
+	})
+	priorities := make([]int, len(cuts))
+	for i := range priorities {
+		priorities[i] = i
+	}
+	sort.Slice(priorities, func(i, j int) bool {
+		a, b := cuts[priorities[i]], cuts[priorities[j]]
+		if a.remainder != b.remainder {
+			return a.remainder > b.remainder
+		}
+		if cmp := bytes.Compare(a.lot.TxHash[:], b.lot.TxHash[:]); cmp != 0 {
+			return cmp < 0
+		}
+		return a.lot.OutputIndex < b.lot.OutputIndex
+	})
+	unallocated := burn - allocated
+	if unallocated > uint64(len(priorities)) {
+		return 0, 0, nil, fmt.Errorf("stake slash lots: invalid aggregate remainder")
+	}
+	for _, index := range priorities[:unallocated] {
+		if cuts[index].remainder == 0 || cuts[index].remaining == 0 {
+			return 0, 0, nil, fmt.Errorf("stake slash lots: invalid remainder allocation")
+		}
+		cuts[index].burn++
+		cuts[index].remaining--
+	}
+	return exposure, burn, cuts, nil
 }

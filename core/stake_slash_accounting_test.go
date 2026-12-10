@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"math/big"
@@ -8,6 +9,8 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+
+	"github.com/aperod/aperod/crypto"
 )
 
 // Independent reference: arbitrary-precision percentage multiplication and a
@@ -218,4 +221,82 @@ func FuzzStakeSlashAccounting(f *testing.F) {
 		}
 		checkStakeSlash(t, stake, queue)
 	})
+}
+
+func TestStakeCollateralSlashLotAllocationIsAggregateAndCanonical(t *testing.T) {
+	first := StakeCollateralLot{TxHash: crypto.HashStr("lot-a"), Amount: 9, DepositHeight: 2}
+	second := StakeCollateralLot{TxHash: crypto.HashStr("lot-b"), Amount: 9, DepositHeight: 3}
+	third := StakeCollateralLot{TxHash: crypto.HashStr("lot-c"), Amount: 2, DepositHeight: 4}
+	original := []StakeCollateralLot{first, second, third}
+	exposure, burn, cuts, err := planStakeCollateralSlashLots(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exposure != 20 || burn != 2 || len(cuts) != 3 {
+		t.Fatalf("wrong exposure or aggregate burn: exposure=%d burn=%d cuts=%+v", exposure, burn, cuts)
+	}
+	for _, cut := range cuts {
+		if cut.lot.Amount == 9 && (cut.burn != 1 || cut.remaining != 8) {
+			t.Fatalf("wrong largest-remainder allocation for 9-unit lot: %+v", cut)
+		}
+		if cut.lot.Amount == 2 && (cut.burn != 0 || cut.remaining != 2) {
+			t.Fatalf("wrong largest-remainder allocation for 2-unit lot: %+v", cut)
+		}
+	}
+	_, tieBurn, tieCuts, err := planStakeCollateralSlashLots([]StakeCollateralLot{first, second})
+	if err != nil || tieBurn != 1 {
+		t.Fatalf("wrong equal-remainder penalty: burn=%d err=%v", tieBurn, err)
+	}
+	expectedTiedOutpoint := first.TxHash
+	if bytes.Compare(second.TxHash[:], first.TxHash[:]) < 0 {
+		expectedTiedOutpoint = second.TxHash
+	}
+	if len(tieCuts) != 2 || tieCuts[0].lot.TxHash != expectedTiedOutpoint ||
+		tieCuts[0].burn != 1 || tieCuts[1].burn != 0 {
+		t.Fatalf("equal remainders did not use canonical outpoint order: %+v", tieCuts)
+	}
+	reversed := []StakeCollateralLot{third, second, first}
+	_, reversedBurn, reversedCuts, err := planStakeCollateralSlashLots(reversed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reversedBurn != burn || !reflect.DeepEqual(reversedCuts, cuts) {
+		t.Fatal("input order changed canonical lot allocation")
+	}
+	if !reflect.DeepEqual(original, []StakeCollateralLot{first, second, third}) {
+		t.Fatal("planner mutated caller-owned lots")
+	}
+	var returned uint64
+	for _, cut := range cuts {
+		returned += cut.remaining
+		if cut.burn+cut.remaining != cut.lot.Amount {
+			t.Fatalf("lot accounting does not conserve its source value: %+v", cut)
+		}
+	}
+	if returned+burn != exposure {
+		t.Fatalf("aggregate conservation failed: exposure=%d returned=%d burn=%d", exposure, returned, burn)
+	}
+}
+
+func TestStakeCollateralSlashLotAllocationRejectsMalformedAndOverflow(t *testing.T) {
+	valid := StakeCollateralLot{TxHash: crypto.HashStr("valid-slash-lot"), Amount: 10}
+	duplicate := valid
+	overflow := []StakeCollateralLot{
+		{TxHash: crypto.HashStr("overflow-a"), Amount: math.MaxUint64},
+		{TxHash: crypto.HashStr("overflow-b"), Amount: 1},
+	}
+	for name, lots := range map[string][]StakeCollateralLot{
+		"empty":              nil,
+		"zero hash":          {{Amount: 1}},
+		"zero amount":        {{TxHash: crypto.HashStr("zero-amount")}},
+		"duplicate outpoint": {valid, duplicate},
+		"overflow":           overflow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			exposure, burn, cuts, err := planStakeCollateralSlashLots(lots)
+			if err == nil || exposure != 0 || burn != 0 || cuts != nil {
+				t.Fatalf("invalid lots returned exposure=%d burn=%d cuts=%+v err=%v", exposure, burn, cuts, err)
+			}
+		})
+	}
 }
