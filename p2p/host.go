@@ -2861,7 +2861,7 @@ func (h *Host) handleConn(conn net.Conn, outbound bool, dialID, pendingID uint64
 		addr:           addr,
 		tlsFingerprint: peerFingerprint,
 		outbound:       outbound,
-		pendingBlocks: make(map[crypto.Hash32]pendingBlockEntry),
+		pendingBlocks:  make(map[crypto.Hash32]pendingBlockEntry),
 		ingestBucket: peerTokenBucket{
 			tokens:   ingestRate, // start full so first burst is free
 			lastTime: time.Now(),

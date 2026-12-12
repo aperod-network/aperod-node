@@ -17,7 +17,7 @@ func TestVerifyDailyLPoDAudit_DailyUpgradeActivationAndPendingAccrual(t *testing
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	pubRaw, _, err := ed25519.GenerateKey(nil)
 	if err != nil {

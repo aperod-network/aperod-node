@@ -14,12 +14,12 @@ import (
 
 type allowedPeersTestHandler struct{}
 
-func (*allowedPeersTestHandler) OnBlock(*core.Block)                       {}
-func (*allowedPeersTestHandler) OnTransaction(*core.Transaction)           {}
-func (*allowedPeersTestHandler) OnVote(VoteMsg)                            {}
-func (*allowedPeersTestHandler) CurrentHeight() uint64                     { return 0 }
-func (*allowedPeersTestHandler) CurrentTailHashes(int) []crypto.Hash32     { return nil }
-func (*allowedPeersTestHandler) GetBlock(crypto.Hash32) *core.Block        { return nil }
+func (*allowedPeersTestHandler) OnBlock(*core.Block)                   {}
+func (*allowedPeersTestHandler) OnTransaction(*core.Transaction)       {}
+func (*allowedPeersTestHandler) OnVote(VoteMsg)                        {}
+func (*allowedPeersTestHandler) CurrentHeight() uint64                 { return 0 }
+func (*allowedPeersTestHandler) CurrentTailHashes(int) []crypto.Hash32 { return nil }
+func (*allowedPeersTestHandler) GetBlock(crypto.Hash32) *core.Block    { return nil }
 
 func TestHost_DynamicAllowedPeers_AddRemovePersistAndPinProtection(t *testing.T) {
 	pinnedFP := strings.Repeat("a", 64)
