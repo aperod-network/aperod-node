@@ -18,6 +18,16 @@ type SaleMigration struct {
 	Checkpoint     sale.Checkpoint
 	Reconciliation sale.Reconciliation
 	Trusted        []crypto.ValidatorPubKey
+	AuthorityFork  *core.ValidatorAuthorityFork `json:"-"`
+}
+
+// EffectiveSaleAuthority returns the signing key authorized for sale
+// transactions at height, following any operator-pinned ValidatorAuthorityFork.
+func (m *SaleMigration) EffectiveSaleAuthority(height uint64) crypto.ValidatorPubKey {
+	if m == nil {
+		return nil
+	}
+	return m.AuthorityFork.SaleAuthority(m.Checkpoint.Height, m.Checkpoint.SaleAuthority, height)
 }
 
 // SaleSettlement contains the durable state transition prepared for a sale block.
@@ -143,7 +153,7 @@ func (d *DB) PrepareSaleBlock(b *core.Block, m *SaleMigration) (*SaleSettlement,
 	} else {
 		start = *before
 	}
-	after, err := start.Advance(c, b.Header.Height, b.Header.PrevHash, b.Hash(), txs, d.SaleConsumed)
+	after, err := start.AdvanceWithAuthority(c, b.Header.Height, b.Header.PrevHash, b.Hash(), txs, d.SaleConsumed, m.EffectiveSaleAuthority(b.Header.Height))
 	if err != nil {
 		return nil, err
 	}

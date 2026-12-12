@@ -13,9 +13,23 @@ import (
 // create a durable UTXO, enable consensus activation or authorize invoices.
 func (s *Ledger) ApplyCanonicalTransactions(height uint64, parent, blockHash crypto.Hash32,
 	transactions []*core.Transaction) (*Ledger, error) {
+	if s == nil {
+		return nil, fmt.Errorf("sale: missing or noncanonical ledger parent")
+	}
+	return s.ApplyCanonicalTransactionsWithAuthority(height, parent, blockHash, transactions, s.checkpoint.SaleAuthority)
+}
+
+// ApplyCanonicalTransactionsWithAuthority validates canonical sale transactions
+// against an explicit height-resolved sale signing authority (for example after
+// an operator-pinned validator authority rotation).
+func (s *Ledger) ApplyCanonicalTransactionsWithAuthority(height uint64, parent, blockHash crypto.Hash32,
+	transactions []*core.Transaction, authority crypto.ValidatorPubKey) (*Ledger, error) {
 	if s == nil || s.seen == nil || s.paid == nil || height == 0 || height != s.height+1 ||
 		parent != s.hash || blockHash == zeroHash || blockHash == parent {
 		return nil, fmt.Errorf("sale: missing or noncanonical ledger parent")
+	}
+	if len(authority) == 0 {
+		authority = s.checkpoint.SaleAuthority
 	}
 	next := &Ledger{checkpoint: s.checkpoint, height: height, hash: blockHash,
 		remaining: s.remaining, sold: s.sold,
@@ -36,7 +50,7 @@ func (s *Ledger) ApplyCanonicalTransactions(height uint64, parent, blockHash cry
 			return nil, err
 		}
 		if a.Genesis != s.checkpoint.Genesis || a.Height != height || a.Parent != parent ||
-			!s.checkpoint.SaleAuthority.Verify(tx.SaleSigningMessage(), a.Signature[:]) {
+			!authority.Verify(tx.SaleSigningMessage(), a.Signature[:]) {
 			return nil, fmt.Errorf("sale: unauthorized output or activation context")
 		}
 		if _, found := next.seen[a.Order]; found {

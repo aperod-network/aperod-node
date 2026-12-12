@@ -2,6 +2,15 @@
 
 ## Current status
 
+On 2026-12-10, a signed Mainnet release bundle at height `4,499,842` (signed by
+the rotated off-chain operator key `b7856ced…` with coordinated daily payout
+activation `4,504,000`) passed `mainnet-bootstrap-attest release-preflight
+--validator-install-profile` and completed an isolated non-validator startup
+and graceful-shutdown rehearsal on the OVH server (see [MAINNET.md](MAINNET.md)
+for exact digests and boundaries). Outbound P2P sync from a newly generated
+node identity still requires peer allow-list admission on the bootnode/relay,
+and a public self-service bootstrap bundle is not yet published.
+
 The live OVH check is recorded below. The following genesis inspection and
 sync-only rehearsal are historical observations from 2026-11-23, not the
 current validator role.

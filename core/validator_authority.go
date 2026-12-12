@@ -117,6 +117,19 @@ func (f *ValidatorAuthorityFork) LocalIdentity(key crypto.ValidatorPubKey, heigh
 	return append(crypto.ValidatorPubKey(nil), key...)
 }
 
+// SaleAuthority resolves the active signing key for a protocol sale checkpoint
+// at targetHeight. If checkpointAuthority was the identity or an earlier rotated
+// replacement at checkpointHeight, later rotations in this authenticated chain
+// carry sale-signing authority forward while preserving historical keys for
+// blocks before each rotation height.
+func (f *ValidatorAuthorityFork) SaleAuthority(checkpointHeight uint64, checkpointAuthority crypto.ValidatorPubKey, targetHeight uint64) crypto.ValidatorPubKey {
+	if f == nil {
+		return append(crypto.ValidatorPubKey(nil), checkpointAuthority...)
+	}
+	identity := f.LocalIdentity(checkpointAuthority, checkpointHeight)
+	return f.Authority(identity, targetHeight)
+}
+
 // TransitionAt returns the transition activated at height, if any.
 func (f *ValidatorAuthorityFork) TransitionAt(height uint64) *ValidatorAuthorityFork {
 	for rule := f; rule != nil; rule = rule.Previous {

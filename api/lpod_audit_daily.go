@@ -1128,21 +1128,36 @@ func (s *Server) verifyDailyLPoDAuditWithCache(
 			return fmt.Errorf("vault totals overflow")
 		}
 	}
-	if after.State.AccruedLiability < before.State.AccruedLiability ||
+	futureOnlyActivation := after.ValidatorDailyPayoutVersion > 0 && before.ValidatorDailyPayoutVersion == 0
+	accrualBaseline := before.State.AccruedLiability
+	if futureOnlyActivation {
+		accrualBaseline = before.State.AngelPaid
+	}
+	if after.State.AccruedLiability < accrualBaseline ||
 		after.State.LeaderPaid < before.State.LeaderPaid || after.State.AngelPaid < before.State.AngelPaid ||
 		after.PrincipalReturned < before.PrincipalReturned ||
-		accrued != after.State.AccruedLiability-before.State.AccruedLiability ||
+		accrued != after.State.AccruedLiability-accrualBaseline ||
 		leaderPaid != after.State.LeaderPaid-before.State.LeaderPaid ||
 		guardianPaid != after.State.AngelPaid-before.State.AngelPaid ||
-		positionAccrued != after.State.AccruedLiability-before.State.AccruedLiability ||
+		positionAccrued != after.State.AccruedLiability-accrualBaseline ||
 		positionPaid != after.State.AngelPaid-before.State.AngelPaid ||
 		principal != after.PrincipalReturned-before.PrincipalReturned {
 		return fmt.Errorf("record arithmetic does not reconcile checkpoint deltas")
 	}
-	if leaderPaid > 0 {
-		if !addDailyAmount(amounts, payoutAuth.Leader, leaderPaid) {
+	leaderOutputs, _, err := store.DeriveLPoDValidatorPayouts(
+		before, after, block.Header.Timestamp, block.Header.ValidatorPub.Hex(), payoutAuth.Leader,
+	)
+	if err != nil {
+		return fmt.Errorf("validator payout reconciliation failed: %w", err)
+	}
+	var derivedLeaderPaid uint64
+	for address, amount := range leaderOutputs {
+		if !sumDaily(&derivedLeaderPaid, amount) || !addDailyAmount(amounts, address, amount) {
 			return fmt.Errorf("leader payout aggregate overflow")
 		}
+	}
+	if derivedLeaderPaid != leaderPaid {
+		return fmt.Errorf("derived validator payouts differ from vault leader paid total")
 	}
 	if err := verifyDailyPayoutOutputs(block, r, after.Digest(), amounts); err != nil {
 		return err
@@ -1255,23 +1270,29 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 		if _, exists := vaultRows[v.ID]; exists {
 			return fail(fmt.Errorf("duplicate vault row %q", v.ID))
 		}
-		tier, err := lpod.TierFor(v.TierStake)
-		if err != nil || tier.APRPercent != v.APRPercent || tier.LeaderPercent != v.LeaderPercent ||
-			v.TotalStake < v.ValidatorStake || v.TotalStake-v.ValidatorStake != v.GuardianStake {
-			return fail(fmt.Errorf("vault tier or stake arithmetic mismatch for %q", v.ID))
-		}
-		tierStake := v.TotalStake
-		const maxTierStake = 100_000_000 * lpod.Unit
-		if tierStake > maxTierStake {
-			tierStake = maxTierStake
-		}
-		if v.TierStake != tierStake {
-			return fail(fmt.Errorf("vault tier stake mismatch for %q", v.ID))
-		}
-		if projectedStake != nil {
-			validator, exists := projectedStake[v.ID]
-			if !exists || validator.Amount != v.ValidatorStake {
-				return fail(fmt.Errorf("vault validator stake differs from verified registry projection for %q", v.ID))
+		isReleasedValidatorOnly := after.ValidatorDailyPayoutVersion > 0 &&
+			v.TotalStake == 0 && v.ValidatorStake == 0 && v.GuardianStake == 0 &&
+			v.TierStake == 0 && v.APRPercent == 0 && v.LeaderPercent == 0 &&
+			v.Accrued == 0 && v.GuardianPaid == 0 && v.Unfunded == 0 && v.ActualLeaderPaid > 0
+		if !isReleasedValidatorOnly {
+			tier, err := lpod.TierFor(v.TierStake)
+			if err != nil || tier.APRPercent != v.APRPercent || tier.LeaderPercent != v.LeaderPercent ||
+				v.TotalStake < v.ValidatorStake || v.TotalStake-v.ValidatorStake != v.GuardianStake {
+				return fail(fmt.Errorf("vault tier or stake arithmetic mismatch for %q", v.ID))
+			}
+			tierStake := v.TotalStake
+			const maxTierStake = 100_000_000 * lpod.Unit
+			if tierStake > maxTierStake {
+				tierStake = maxTierStake
+			}
+			if v.TierStake != tierStake {
+				return fail(fmt.Errorf("vault tier stake mismatch for %q", v.ID))
+			}
+			if projectedStake != nil {
+				validator, exists := projectedStake[v.ID]
+				if !exists || validator.Amount != v.ValidatorStake {
+					return fail(fmt.Errorf("vault validator stake differs from verified registry projection for %q", v.ID))
+				}
 			}
 		}
 		vaultRows[v.ID] = v
@@ -1322,10 +1343,12 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 		}
 		actions[id] = *action
 	}
+	futureOnlyActivation := after.ValidatorDailyPayoutVersion > 0 && before.ValidatorDailyPayoutVersion == 0
+	dailyPayout := after.DailyPayoutVersion > 0
 	expectedIDs := make(map[string]struct{})
 	for id, p := range before.Positions {
 		_, inAfter := after.Positions[id]
-		if p.Returned && p.Due == 0 && !inAfter {
+		if p.Returned && (futureOnlyActivation || (p.Due == 0 && p.PendingDue == 0)) && !inAfter {
 			continue
 		}
 		expectedIDs[id] = struct{}{}
@@ -1356,29 +1379,61 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 		prior, hadPrior := before.Positions[id]
 		post, hasPost := after.Positions[id]
 		var deposit core.LPoDPositionAction
+		var effectiveBeneficiary crypto.Address
 		var dueBefore, carryBefore, carryAfter, accrued uint64
+		var expectedPendingAfter uint64
 		var vaultBefore, vaultAfter string
 		if hadPrior {
 			deposit = prior.Deposit
-			dueBefore, carryBefore = prior.Due, prior.APRCarry
+			effectiveBeneficiary = store.LPoDEffectiveBeneficiary(prior)
 			vaultBefore = dailyPositionVaultID(prior)
-			carryAfter = prior.APRCarry
-			if !prior.Returned && prior.UnlockHeight == 0 {
-				vault, ok := vaultRows[vaultBefore]
-				if !ok {
-					return fail(fmt.Errorf("position %q has no authenticated vault accounting row", id))
-				}
-				if vault.ValidatorStake > 0 {
-					n := new(big.Int).SetUint64(prior.Deposit.Amount - prior.Withdrawn)
-					n.Mul(n, new(big.Int).SetUint64(vault.APRPercent))
-					n.Mul(n, new(big.Int).SetUint64(elapsed))
-					n.Add(n, new(big.Int).SetUint64(carryBefore))
-					q, rem := new(big.Int), new(big.Int)
-					q.QuoRem(n, new(big.Int).SetUint64(aprDenominator), rem)
-					if !q.IsUint64() || !rem.IsUint64() {
-						return fail(fmt.Errorf("position %q APR accrual overflow", id))
+			if futureOnlyActivation {
+				// The coordinated daily upgrade starts a future-only reward period:
+				// prior Due, PendingDue, and APRCarry are retired and no accrual runs
+				// on the activation block itself.
+				dueBefore, carryBefore, carryAfter, accrued = 0, 0, 0, 0
+				expectedPendingAfter = 0
+			} else {
+				dueBefore, carryBefore = prior.Due, prior.APRCarry
+				carryAfter = prior.APRCarry
+				var earned uint64
+				if !prior.Returned && prior.UnlockHeight == 0 {
+					vault, ok := vaultRows[vaultBefore]
+					if !ok {
+						return fail(fmt.Errorf("position %q has no authenticated vault accounting row", id))
 					}
-					accrued, carryAfter = q.Uint64(), rem.Uint64()
+					if vault.ValidatorStake > 0 {
+						principal, principalErr := store.LPoDPositionPrincipal(prior)
+						if principalErr != nil || principal < prior.Withdrawn {
+							return fail(fmt.Errorf("position %q principal accounting invalid", id))
+						}
+						n := new(big.Int).SetUint64(principal - prior.Withdrawn)
+						n.Mul(n, new(big.Int).SetUint64(vault.APRPercent))
+						n.Mul(n, new(big.Int).SetUint64(elapsed))
+						n.Add(n, new(big.Int).SetUint64(carryBefore))
+						q, rem := new(big.Int), new(big.Int)
+						q.QuoRem(n, new(big.Int).SetUint64(aprDenominator), rem)
+						if !q.IsUint64() || !rem.IsUint64() {
+							return fail(fmt.Errorf("position %q APR accrual overflow", id))
+						}
+						earned, carryAfter = q.Uint64(), rem.Uint64()
+					}
+				}
+				if dailyPayout {
+					totalPending := prior.PendingDue
+					if !sumDaily(&totalPending, earned) {
+						return fail(fmt.Errorf("position %q pending accrual overflow", id))
+					}
+					if prior.NextPayoutNS > 0 && block.Header.Timestamp >= prior.NextPayoutNS {
+						accrued = totalPending
+						expectedPendingAfter = 0
+					} else {
+						accrued = 0
+						expectedPendingAfter = totalPending
+					}
+				} else {
+					accrued = earned
+					expectedPendingAfter = 0
 				}
 			}
 		} else {
@@ -1386,12 +1441,14 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 				return fail(fmt.Errorf("position %q absent from both checkpoints", id))
 			}
 			deposit = post.Deposit
+			effectiveBeneficiary = store.LPoDEffectiveBeneficiary(post)
 			carryAfter = 0
+			expectedPendingAfter = 0
 			vaultBefore = dailyPositionVaultID(post)
 			action, ok := actions[id]
 			if !ok || action.Action != core.LPoDDeposit ||
 				!reflect.DeepEqual(action, post.Deposit) || post.Due != 0 ||
-				post.Withdrawn != 0 || post.APRCarry != 0 {
+				post.PendingDue != 0 || post.Withdrawn != 0 || post.APRCarry != 0 {
 				return fail(fmt.Errorf("new position %q lacks matching canonical deposit", id))
 			}
 		}
@@ -1399,9 +1456,13 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 			if hadPrior && !reflect.DeepEqual(prior.Deposit, post.Deposit) {
 				return fail(fmt.Errorf("position %q changed its signed deposit", id))
 			}
+			effectiveBeneficiary = store.LPoDEffectiveBeneficiary(post)
 			vaultAfter = dailyPositionVaultID(post)
 			if post.APRCarry != carryAfter {
 				return fail(fmt.Errorf("position %q APR carry differs from checkpoint", id))
+			}
+			if post.PendingDue != expectedPendingAfter {
+				return fail(fmt.Errorf("position %q pending due differs from checkpoint", id))
 			}
 		} else {
 			vaultAfter = vaultBefore
@@ -1444,7 +1505,7 @@ func (s *Server) verifyDailyPositionRowsWithParent(
 			row.PrincipalReturned != principalReturned {
 			return fail(fmt.Errorf("position %q due or principal arithmetic mismatch", id))
 		}
-		if string(deposit.Beneficiary) == "" || row.Beneficiary != string(deposit.Beneficiary) {
+		if string(effectiveBeneficiary) == "" || row.Beneficiary != string(effectiveBeneficiary) {
 			return fail(fmt.Errorf("position %q beneficiary differs from checkpoint", id))
 		}
 		if !sumDaily(&totalAccrued, accrued) || !sumDaily(&totalPaid, row.Paid) ||

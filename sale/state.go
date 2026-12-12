@@ -26,6 +26,14 @@ func InitialState(c Checkpoint) State {
 // the returned state and both identity fences in the same batch as the outputs.
 func (s State) Advance(c Checkpoint, height uint64, parent, hash crypto.Hash32,
 	txs []*core.Transaction, consumed func(byte, crypto.Hash32) (bool, error)) (State, error) {
+	return s.AdvanceWithAuthority(c, height, parent, hash, txs, consumed, c.SaleAuthority)
+}
+
+// AdvanceWithAuthority advances the durable sale state while verifying sale
+// signatures against the height-resolved signing authority.
+func (s State) AdvanceWithAuthority(c Checkpoint, height uint64, parent, hash crypto.Hash32,
+	txs []*core.Transaction, consumed func(byte, crypto.Hash32) (bool, error),
+	authority crypto.ValidatorPubKey) (State, error) {
 	if s.Checkpoint != c.Message() || s.Height+1 != height || height < c.Height ||
 		s.Hash != parent || hash == zeroHash || hash == parent ||
 		s.Remaining > c.SaleRemaining || s.Sold != c.SaleRemaining-s.Remaining || consumed == nil {
@@ -51,7 +59,7 @@ func (s State) Advance(c Checkpoint, height uint64, parent, hash crypto.Hash32,
 			}
 		}
 	}
-	next, err := ledger.ApplyCanonicalTransactions(height, parent, hash, txs)
+	next, err := ledger.ApplyCanonicalTransactionsWithAuthority(height, parent, hash, txs, authority)
 	if err != nil {
 		return State{}, err
 	}

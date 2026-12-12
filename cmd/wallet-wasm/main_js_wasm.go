@@ -121,7 +121,7 @@ func deriveAddress(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	callbacks = append(callbacks, js.FuncOf(generateMnemonic), js.FuncOf(deriveAddress), js.FuncOf(signWebAuthChallenge), js.FuncOf(scanOutputs), js.FuncOf(estimateLocalFee), js.FuncOf(maxSpendable), js.FuncOf(buildSignedTransaction))
+	callbacks = append(callbacks, js.FuncOf(generateMnemonic), js.FuncOf(deriveAddress), js.FuncOf(signWebAuthChallenge), js.FuncOf(scanOutputs), js.FuncOf(estimateLocalFee), js.FuncOf(maxSpendable), js.FuncOf(buildSignedTransaction), js.FuncOf(thresholdOperation))
 	api.Set("generateMnemonic", callbacks[0])
 	api.Set("deriveAddress", callbacks[1])
 	api.Set("signWebAuthChallenge", callbacks[2])
@@ -129,6 +129,7 @@ func main() {
 	api.Set("estimateFee", callbacks[4])
 	api.Set("maxSpendable", callbacks[5])
 	api.Set("buildSignedTransaction", callbacks[6])
+	api.Set("thresholdOperation", callbacks[7])
 	callbacks = append(callbacks, js.FuncOf(buildLPoDTransaction))
 	api.Set("buildLPoDTransaction", callbacks[7])
 	callbacks = append(callbacks, js.FuncOf(identifyOutputs))

@@ -5,13 +5,43 @@ completed on the new OVH server. It is not yet a public install
 recipe: a signed chain anchor does not prove a compatible node release, peer
 access, or validator admission.
 
-## Operator trust transition candidate
+## Operator trust transition and 2026-12-10 rehearsal (height 4,499,842)
 
-The source candidate pins the dedicated off-chain operator public key
-`fd074a1db2ee9264df6dc159e1062cafdfb2994af7988b6ff560a60d60b20f6c`
-for newly signed bootstrap statements and installable releases. This source
-change is not evidence that a compatible release has been published or installed.
-It does not change the validator signing key, committee, stake, or reward rules.
+The source pins the dedicated off-chain operator public key
+`b7856ced0d054db115b3f547cb1e2c5cdc3ec87be3e2461e9d2d7f874c392f15`
+for newly signed bootstrap statements, v2 AVM checkpoints, and installable
+release bundles. It does not change the validator signing key, committee,
+stake, or reward rules.
+
+On 2026-12-10, a signed Mainnet release bundle was staged privately on the OVH
+server from a clean stopped snapshot at height **4,499,842** (block hash
+`2940158c1134b55e4c4933bfa91985bda85c9ba662ae80c916e89d51a16d50b8`,
+`snapshot_tree_sha256`
+`67ab694aeea18a532bae44ce37464017db5dacbede5abfe83da79435e4a3e1bd`,
+`registry_sha256`
+`4168faf4ac6a57b27b9b79aa138d6ccff481d4eff4724bdf284e3e249401f6a0`,
+`payload_tree_sha256`
+`c969470e611d79fceef19075d42ff445ceb6cdfdccc0f8323d3fb60559bd519d`,
+built from `e95efb9f9f25b339899aac8232ccc5719a4f9e9d` with coordinated daily
+payout activation `lpod_daily_upgrade_height: 4504000` and
+`lpod_validator_daily_upgrade_height: 4504000`):
+
+- `mainnet-bootstrap-attest release-preflight --validator-install-profile`
+  passed (`avm_checkpoint_verified=true`, `registry_attestation_verified=true`,
+  loopback API `127.0.0.1:8545`, `non_validator=true`, no copied validator or
+  P2P identity keys).
+- An isolated disposable copy started under the `aperod` user verified the
+  signed bootstrap genesis/checkpoint and v2 AVM checkpoint at startup, loaded
+  `snapshot-v2-4499842.json.gz`, reached `syncing=false` with
+  `phantom_ki_count=0` and zero missing store/UTXO rows, served HTTP 200 on
+  `/api/v1/chain/identity-evidence` under `operator_1_of_1` (`b7856ced…`), and
+  completed a graceful shutdown in `78.1s` before the disposable copy was
+  removed.
+- Boundaries remain explicit: `utxo_rebuilding` had not yet flipped to `false`
+  when the rehearsal status snapshot was captured, and outbound P2P sync
+  against `77.221.153.86:30303` requires adding the new node's generated P2P
+  TLS fingerprint to the bootnode/relay allow-list. A self-service public
+  bootstrap download and validator admission are not yet published.
 
 Existing startup compatibility is limited to the exact retained statement at
 height `4,105,317`, authenticated by its original operator

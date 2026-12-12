@@ -7,12 +7,12 @@ func (e *Engine) CanSettleSale() bool {
 		e.cfg.MyKey == nil || e.cfg.Store == nil || e.cfg.Registry == nil || e.halted.Load() {
 		return false
 	}
-	if !e.cfg.MyKey.Public().Equals(e.cfg.SaleMigration.Checkpoint.SaleAuthority) {
-		return false
-	}
 	hash, height, err := e.cfg.Store.GetTip()
 	if err != nil || height == ^uint64(0) ||
 		(e.cfg.StopProducingAtHeight != 0 && height+1 >= e.cfg.StopProducingAtHeight) {
+		return false
+	}
+	if !e.cfg.MyKey.Public().Equals(e.cfg.SaleMigration.EffectiveSaleAuthority(height + 1)) {
 		return false
 	}
 	state, err := e.cfg.Store.LoadSaleState()

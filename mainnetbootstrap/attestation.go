@@ -38,7 +38,7 @@ const (
 	CanonicalMainnetGenesisIndexHashHex  = "da452e4c9d3bd8a21d73289c88a3583960eb774d0fa312206b72020b5dc54de1"
 	// BootstrapSignerPublicKeyHex is the dedicated off-chain 1-of-1 operator key.
 	// It must never be used as a validator block-signing key.
-	BootstrapSignerPublicKeyHex = "fd074a1db2ee9264df6dc159e1062cafdfb2994af7988b6ff560a60d60b20f6c"
+	BootstrapSignerPublicKeyHex = "b7856ced0d054db115b3f547cb1e2c5cdc3ec87be3e2461e9d2d7f874c392f15"
 	// HistoricalBootstrapSignerPublicKeyHex verifies only previously published
 	// statements. It is not trusted for new bootstrap or release signatures.
 	HistoricalBootstrapSignerPublicKeyHex = "8bf6b47c87e075007527993d3ea1c8f45424c1f382cb43eab8ab7f5c19cb650f"

@@ -79,3 +79,38 @@ func TestCanonicalSaleBindsOutputAuthorityBudgetAndReplayIdentifiers(t *testing.
 		t.Fatal("unauthorized issuer accepted")
 	}
 }
+
+func TestCanonicalSaleTransactionsRespectRotatedAuthority(t *testing.T) {
+	f := setup(t)
+	ledger, err := Begin(f.c, f.c.Genesis, f.c.Parent, f.c.Height, f.trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedKey, rotatedPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := core.SaleAuthorization{
+		Genesis: f.c.Genesis, Height: f.c.Height, Parent: f.c.Parent,
+		Order: crypto.HashBytes([]byte("order-rot")), Payment: crypto.HashBytes([]byte("pay-rot")), Amount: 50000000,
+	}
+	rotatedTx, err := core.BuildSaleTransaction(a, f.address, f.c.Network, rotatedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTx, err := core.BuildSaleTransaction(a, f.address, f.c.Network, f.merchant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockHash := crypto.HashBytes([]byte("block-rot"))
+	if _, err = ledger.ApplyCanonicalTransactionsWithAuthority(f.c.Height, f.c.Parent, blockHash, []*core.Transaction{oldTx}, rotatedPub); err == nil {
+		t.Fatal("revoked pre-rotation authority must be rejected after rotation")
+	}
+	next, err := ledger.ApplyCanonicalTransactionsWithAuthority(f.c.Height, f.c.Parent, blockHash, []*core.Transaction{rotatedTx}, rotatedPub)
+	if err != nil {
+		t.Fatalf("rotated authority rejected: %v", err)
+	}
+	if next.Sold() != a.Amount {
+		t.Fatalf("unexpected sold total: %d", next.Sold())
+	}
+}

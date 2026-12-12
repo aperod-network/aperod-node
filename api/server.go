@@ -229,6 +229,13 @@ type Server struct {
 	whitelistAddFn    func(string) error
 	whitelistRemoveFn func(string) (bool, error)
 
+	// allowedPeersGetFn / allowedPeersAddFn / allowedPeersRemoveFn are wired to
+	// p2p.Host.GetAllowedPeers / AddAllowedPeer / RemoveAllowedPeer by cmd/node
+	// for live validator P2P admission/revocation without restarting the node.
+	allowedPeersGetFn    func() []string
+	allowedPeersAddFn    func(string) error
+	allowedPeersRemoveFn func(string) (bool, error)
+
 	// p2pKeepaliveGetFn returns the current live keepalive Ping interval.
 	// Wired to p2p.Host.GetKeepaliveInterval by cmd/node.
 	// Optional — GET /api/v1/network/p2p-config returns 503 when not wired.
@@ -860,6 +867,15 @@ func (s *Server) SetWhitelistAddFunc(f func(string) error) { s.whitelistAddFn = 
 // not found, or (false, err) when persistence fails.
 // Optional — DELETE /api/v1/network/whitelist/:entry returns 503 when not wired.
 func (s *Server) SetWhitelistRemoveFunc(f func(string) (bool, error)) { s.whitelistRemoveFn = f }
+
+// SetAllowedPeersGetFunc wires a function returning the live P2P TLS allowed_peers list.
+func (s *Server) SetAllowedPeersGetFunc(f func() []string) { s.allowedPeersGetFn = f }
+
+// SetAllowedPeersAddFunc wires a function adding a 64-hex P2P TLS fingerprint to allowed_peers.
+func (s *Server) SetAllowedPeersAddFunc(f func(string) error) { s.allowedPeersAddFn = f }
+
+// SetAllowedPeersRemoveFunc wires a function removing a dynamic P2P TLS fingerprint and disconnecting active peers.
+func (s *Server) SetAllowedPeersRemoveFunc(f func(string) (bool, error)) { s.allowedPeersRemoveFn = f }
 
 // SetP2PKeepaliveGetFunc wires a function returning the current live keepalive
 // Ping interval.  Wired to p2p.Host.GetKeepaliveInterval by cmd/node.

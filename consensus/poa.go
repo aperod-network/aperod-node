@@ -514,11 +514,19 @@ func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logg
 	if cfg.Registry != nil {
 		cfg.Registry.SetSecurityHardeningActivationHeight(cfg.SecurityHardeningActivationHeight)
 	}
-	if cfg.SaleTransactions == nil && cfg.SaleMigration != nil && cfg.Store != nil &&
-		cfg.MyKey != nil && cfg.MyKey.Public().Equals(cfg.SaleMigration.Checkpoint.SaleAuthority) {
+	if cfg.SaleMigration != nil && cfg.ValidatorAuthorityFork != nil && cfg.SaleMigration.AuthorityFork == nil {
+		m := *cfg.SaleMigration
+		m.AuthorityFork = cfg.ValidatorAuthorityFork.Clone()
+		cfg.SaleMigration = &m
+	}
+	if cfg.SaleTransactions == nil && cfg.SaleMigration != nil && cfg.Store != nil && cfg.MyKey != nil {
+		saleMig := cfg.SaleMigration
 		cfg.SaleTransactions = func(height uint64, parent crypto.Hash32) ([]core.Transaction, error) {
-			return cfg.Store.PendingPaidSales(cfg.SaleMigration.Checkpoint.Genesis, height, parent,
-				cfg.SaleMigration.Checkpoint.Network, cfg.MyKey)
+			if !cfg.MyKey.Public().Equals(saleMig.EffectiveSaleAuthority(height)) {
+				return nil, nil
+			}
+			return cfg.Store.PendingPaidSales(saleMig.Checkpoint.Genesis, height, parent,
+				saleMig.Checkpoint.Network, cfg.MyKey)
 		}
 	}
 	if cfg.LPoDMigration != nil {

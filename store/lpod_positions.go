@@ -263,6 +263,17 @@ func collectLPoDDailyValidatorPayouts(
 	return payouts, due, nil
 }
 
+// DeriveLPoDValidatorPayouts reconciles deferred and immediate validator payouts
+// across an adjacent LPoD checkpoint transition.
+func DeriveLPoDValidatorPayouts(
+	before, after *LPoDCheckpoint,
+	timestamp int64,
+	proposer string,
+	leader crypto.Address,
+) (map[crypto.Address]uint64, map[string]uint64, error) {
+	return deriveLPoDValidatorPayouts(before, after, timestamp, proposer, leader)
+}
+
 func deriveLPoDValidatorPayouts(
 	before, after *LPoDCheckpoint,
 	timestamp int64,

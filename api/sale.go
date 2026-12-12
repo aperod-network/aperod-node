@@ -66,8 +66,14 @@ func decodeSaleActivation(raw []byte) (*core.Block, error) {
 func (s *Server) activeSale(requireProducer bool) (*sale.State, error) {
 	m := s.saleMigration
 	if m == nil || s.blockStore == nil || s.myKey == nil || (s.saleFinalized == nil && s.lpodFinalized == nil) ||
-		(requireProducer && (s.saleProducerReady == nil || !s.saleProducerReady())) ||
-		!s.myKey.Public().Equals(m.Checkpoint.SaleAuthority) {
+		(requireProducer && (s.saleProducerReady == nil || !s.saleProducerReady())) {
+		return nil, fmt.Errorf("authorized sale authority unavailable")
+	}
+	hash, height, err := s.blockStore.GetTip()
+	if err != nil {
+		return nil, err
+	}
+	if !s.myKey.Public().Equals(m.EffectiveSaleAuthority(height + 1)) {
 		return nil, fmt.Errorf("authorized sale authority unavailable")
 	}
 	cp := m.Checkpoint
@@ -80,10 +86,6 @@ func (s *Server) activeSale(requireProducer bool) (*sale.State, error) {
 	}
 	if state == nil || state.Checkpoint != cp.Message() {
 		return nil, fmt.Errorf("sale checkpoint inactive")
-	}
-	hash, height, err := s.blockStore.GetTip()
-	if err != nil {
-		return nil, err
 	}
 	if state.Hash != hash || state.Height != height {
 		return nil, fmt.Errorf("sale state is not canonical tip")
@@ -175,10 +177,17 @@ func (s *Server) restSaleReadiness(w http.ResponseWriter, r *http.Request) {
 		code = "NODE_UNAVAILABLE"
 	case s.myKey == nil:
 		code = "NO_READY_PRODUCER"
-	case !s.myKey.Public().Equals(s.saleMigration.Checkpoint.SaleAuthority):
-		code = "SALE_AUTHORITY_MISMATCH"
 	default:
-		if _, err := s.activeSale(false); err != nil {
+		_, tipHeight, tipErr := s.blockStore.GetTip()
+		nextHeight := uint64(0)
+		if tipErr == nil && tipHeight != ^uint64(0) {
+			nextHeight = tipHeight + 1
+		}
+		if !s.myKey.Public().Equals(s.saleMigration.EffectiveSaleAuthority(nextHeight)) {
+			code = "SALE_AUTHORITY_MISMATCH"
+		} else if tipErr != nil {
+			code = "NODE_UNAVAILABLE"
+		} else if _, err := s.activeSale(false); err != nil {
 			code = "CHECKPOINT_LEDGER_MISMATCH"
 			if err.Error() == "sale activation not finalized" || err.Error() == "authorized sale authority unavailable" {
 				code = "NO_READY_PRODUCER"
