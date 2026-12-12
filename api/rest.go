@@ -69,6 +69,8 @@ func (s *Server) registerRESTRoutes() {
 	s.mux.HandleFunc("/api/v1/network/bans/", s.localOnly(s.requireMutationAPIKey(s.restNetworkBanByAddr)))
 	s.mux.HandleFunc("/api/v1/network/whitelist", s.localOnly(s.requireMutationAPIKey(s.restNetworkWhitelist)))
 	s.mux.HandleFunc("/api/v1/network/whitelist/", s.localOnly(s.requireMutationAPIKey(s.restNetworkWhitelistByEntry)))
+	s.mux.HandleFunc("/api/v1/network/allowed-peers", s.localOnly(s.requireMutationAPIKey(s.restNetworkAllowedPeers)))
+	s.mux.HandleFunc("/api/v1/network/allowed-peers/", s.localOnly(s.requireMutationAPIKey(s.restNetworkAllowedPeerByFingerprint)))
 	s.mux.HandleFunc("/api/v1/network/whitelist-exemptions", s.localOnly(s.restNetworkWhitelistExemptions))
 	s.mux.HandleFunc("/api/v1/network/ban-events", s.localOnly(s.restNetworkBanEvents))
 	s.mux.HandleFunc("/api/v1/network/stall-events", s.localOnly(s.restNetworkStallEvents))
@@ -1413,6 +1415,95 @@ func (s *Server) restNetworkWhitelistByEntry(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "entry removed", "entry": entry})
+}
+
+// ─── GET/POST /api/v1/network/allowed-peers & DELETE /api/v1/network/allowed-peers/:fp ──
+
+type allowedPeerAddRequest struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+func isHexSHA256Fingerprint(fp string) bool {
+	if len(fp) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(fp)
+	return err == nil
+}
+
+func (s *Server) restNetworkAllowedPeers(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if s.allowedPeersGetFn == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "P2P layer not running")
+			return
+		}
+		entries := s.allowedPeersGetFn()
+		if entries == nil {
+			entries = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"entries": entries})
+
+	case http.MethodPost:
+		if s.allowedPeersAddFn == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "P2P layer not running")
+			return
+		}
+		var req allowedPeerAddRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		fp := strings.ToLower(strings.TrimSpace(req.Fingerprint))
+		if !isHexSHA256Fingerprint(fp) {
+			writeJSONError(w, http.StatusBadRequest, "fingerprint must be a 64-character hex SHA-256 SPKI digest")
+			return
+		}
+		if err := s.allowedPeersAddFn(fp); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "allowed_peers persist failed: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{
+			"message":     "allowed peer added",
+			"fingerprint": fp,
+		})
+
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) restNetworkAllowedPeerByFingerprint(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.allowedPeersRemoveFn == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "P2P layer not running")
+		return
+	}
+	fp := strings.ToLower(strings.TrimSpace(pathSuffix("/api/v1/network/allowed-peers/", r.URL.Path)))
+	if !isHexSHA256Fingerprint(fp) {
+		writeJSONError(w, http.StatusBadRequest, "fingerprint must be a 64-character hex SHA-256 SPKI digest")
+		return
+	}
+	removed, err := s.allowedPeersRemoveFn(fp)
+	if err != nil {
+		if strings.Contains(err.Error(), "pinned") {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "allowed_peers persist failed: "+err.Error())
+		return
+	}
+	if !removed {
+		writeJSONError(w, http.StatusNotFound, "fingerprint not found in allowed_peers")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message":     "allowed peer removed",
+		"fingerprint": fp,
+	})
 }
 
 // ─── GET /api/v1/network/whitelist-exemptions ─────────────────────────────────

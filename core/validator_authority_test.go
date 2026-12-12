@@ -131,6 +131,26 @@ func TestAuthorityForkRotationPreservesHistoricalSignerRanges(t *testing.T) {
 		t.Fatal("third transition did not preserve the preceding signer interval")
 	}
 
+	// Sale checkpoint opened at height 6 under first replacement must verify
+	// against first replacement before height 8, second replacement at 8..11,
+	// and third replacement from height 12 onward.
+	if !third.SaleAuthority(6, first.Replacement, 7).Equals(first.Replacement) {
+		t.Fatal("sale authority must preserve first replacement before second rotation")
+	}
+	if !third.SaleAuthority(6, first.Replacement, 8).Equals(secondPublic) {
+		t.Fatal("sale authority must advance to second replacement at height 8")
+	}
+	if !third.SaleAuthority(6, first.Replacement, 12).Equals(thirdPublic) {
+		t.Fatal("sale authority must advance to third replacement at height 12")
+	}
+	_, unrelatedPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !third.SaleAuthority(6, unrelatedPub, 12).Equals(unrelatedPub) {
+		t.Fatal("unrelated sale authority must remain unchanged")
+	}
+
 	if err := rotated.CheckParent(BlockHeader{Height: 5, PrevHash: first.Parent}); err != nil {
 		t.Fatalf("first activation parent rejected: %v", err)
 	}

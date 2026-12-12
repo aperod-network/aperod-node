@@ -160,6 +160,34 @@ func TLSConfigWithAllowedPeerFingerprints(base *tls.Config, allowedPeers []strin
 	return cfg, nil
 }
 
+// TLSConfigWithDynamicAllowedPeerFingerprints returns a cloned TLS config that
+// authenticates each peer certificate against a live allow-list predicate.
+// Fail-closed: nil base or nil predicate is rejected.
+func TLSConfigWithDynamicAllowedPeerFingerprints(base *tls.Config, isAllowed func(string) bool) (*tls.Config, error) {
+	if base == nil {
+		return nil, fmt.Errorf("p2p TLS config is required")
+	}
+	if isAllowed == nil {
+		return nil, fmt.Errorf("p2p TLS allow-list predicate is required")
+	}
+
+	cfg := base.Clone()
+	cfg.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return fmt.Errorf("p2p TLS peer did not present a certificate")
+		}
+		fingerprint, err := spkiFingerprint(state.PeerCertificates[0].PublicKey)
+		if err != nil {
+			return fmt.Errorf("p2p TLS peer fingerprint: %w", err)
+		}
+		if !isAllowed(fingerprint) {
+			return fmt.Errorf("p2p TLS peer fingerprint is not in allowed_peers")
+		}
+		return nil
+	}
+	return cfg, nil
+}
+
 // ValidateAllowedPeerFingerprints checks the mandatory TLS pins without
 // opening sockets, generating a node key, or contacting any peer.
 func ValidateAllowedPeerFingerprints(allowedPeers []string) error {

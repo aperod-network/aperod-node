@@ -181,6 +181,7 @@ func buildP2PConfig(
 		TimestampBanDuration:  cfg.P2P.TimestampBanDuration,
 		BanFile:               banFilePath,
 		WhitelistFile:         whitelistFilePath,
+		AllowedPeersFile:      filepath.Join(cfg.DataDir, "allowed_peers.json"),
 		KeepaliveInterval:     cfg.P2P.KeepaliveInterval,
 		MaxBlockIngestPerSec:  cfg.P2P.MaxBlockIngestPerSec,
 		TxRateBurst:           cfg.P2P.TxRateBurst,
@@ -942,6 +943,7 @@ func run() error {
 	rebuildKeyImages := false
 	forcePurgeKIIndex := false
 	rebuildSpentIndex := false
+	certifyLegacySnapshot := false
 	for i, arg := range os.Args[1:] {
 		switch arg {
 		case "--config":
@@ -986,13 +988,20 @@ func run() error {
 			// entry absent from it is spent and gets an su/ record written.
 			// Safe to re-run (idempotent); exits when done.
 			rebuildSpentIndex = true
+		case "--certify-legacy-snapshot":
+			// Explicit offline maintenance migration: verifies an exact-tip
+			// legacy v2 snapshot against the disk UTXO store and canonical tip,
+			// writes the durable StartupIndexCompletion marker, re-saves the
+			// snapshot with its embedded completion proof, verifies read-back,
+			// and exits. Never starts P2P or consensus.
+			certifyLegacySnapshot = true
 		}
 	}
 	_ = resetP2PIdentity // used below in P2P startup
 
 	// ── repair-db / reset-tip safety guard ───────────────────────────────────
 	// When a maintenance flag (--repair-db, --reset-tip, --rebuild-key-images,
-	// --rebuild-spent-index) is active and the operator did NOT supply an
+	// --rebuild-spent-index, --certify-legacy-snapshot) is active and the operator did NOT supply an
 	// explicit --config flag, prefer the installed system config. Never fall
 	// back to a development/testnet config for maintenance or node startup.
 	//
@@ -1000,7 +1009,7 @@ func run() error {
 	// --config was given, print a clear warning and use it. Otherwise require an
 	// explicit path instead of scanning an ambiguous data directory.
 	const systemConfigPath = "/etc/aperod/node.yaml"
-	maintenanceMode := repairDB || resetTip || rebuildKeyImages || rebuildSpentIndex
+	maintenanceMode := repairDB || resetTip || rebuildKeyImages || rebuildSpentIndex || certifyLegacySnapshot
 	if maintenanceMode && !configFlagExplicit {
 		if _, statErr := os.Stat(systemConfigPath); statErr == nil {
 			fmt.Fprintf(os.Stderr,
@@ -1030,7 +1039,7 @@ func run() error {
 		if !configFlagExplicit || cfg.DataDir == "" {
 			return fmt.Errorf("sale preflight requires explicit --config and data_dir")
 		}
-		if validateOnly || resetTip || repairDB || rebuildKeyImages || forcePurgeKIIndex || rebuildSpentIndex || resetP2PIdentity {
+		if validateOnly || resetTip || repairDB || rebuildKeyImages || forcePurgeKIIndex || rebuildSpentIndex || certifyLegacySnapshot || resetP2PIdentity {
 			return fmt.Errorf("sale preflight cannot be combined with mutation or validation shortcuts")
 		}
 		return runSaleUpgradePreflight(cfg, saleUpgradeCopy, os.Stdout)
@@ -1270,6 +1279,31 @@ func run() error {
 		log.Info("startup: signed Mainnet genesis and checkpoint match the local height index")
 	}
 
+	if certifyLegacySnapshot {
+		tipHash, tipHeight, tipErr := db.GetTip()
+		if tipErr != nil {
+			return fmt.Errorf("--certify-legacy-snapshot: load tip: %w", tipErr)
+		}
+		if _, integrityErr := checkStartupIntegrity(
+			db, tipHeight, tipHash, cfg.Consensus.NonValidator, false, false, log,
+		); integrityErr != nil {
+			return fmt.Errorf("--certify-legacy-snapshot: %w", integrityErr)
+		}
+		if err := certifyLegacyStartupSnapshot(
+			cfg.DataDir,
+			db,
+			tipHeight,
+			tipHash,
+			cfg.Snapshot.UTXOCountTolerancePct,
+			cfg.Consensus.NonValidator,
+			log,
+		); err != nil {
+			return err
+		}
+		fmt.Printf("aperod-node: legacy snapshot certified at height %d — start normally (without --certify-legacy-snapshot)\n", tipHeight)
+		return nil
+	}
+
 	// Bind the private checkpoint trigger beside the exact chain.db opened
 	// above. It is a Unix socket only and never shares the public TCP API.
 	backupSrv, err := startBackupSocket(cfg.DataDir, db)
@@ -1507,6 +1541,9 @@ func run() error {
 	authorityFork, err := loadValidatorAuthorityFork(cfg.Consensus)
 	if err != nil {
 		return err
+	}
+	if saleMigration != nil && authorityFork != nil {
+		saleMigration.AuthorityFork = authorityFork.Clone()
 	}
 
 	// ── Early API server (syncing phase) ─────────────────────────────────────
@@ -3740,6 +3777,9 @@ func run() error {
 					apiSrv.SetWhitelistGetFunc(host.GetPeerWhitelist)
 					apiSrv.SetWhitelistAddFunc(host.AddToWhitelist)
 					apiSrv.SetWhitelistRemoveFunc(host.RemoveFromWhitelist)
+					apiSrv.SetAllowedPeersGetFunc(host.GetAllowedPeers)
+					apiSrv.SetAllowedPeersAddFunc(host.AddAllowedPeer)
+					apiSrv.SetAllowedPeersRemoveFunc(host.RemoveAllowedPeer)
 					// Wire peer-list snapshot for /api/v1/network/peers so
 					// external monitoring can detect relay-node lag.
 					apiSrv.SetPeerListFunc(func() []api.PeerListEntry {

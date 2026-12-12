@@ -73,6 +73,85 @@ type DKGParticipant struct {
 	commits   []crypto.Point32
 }
 
+// DKGParticipantState is the serializable local state of an in-progress DKG
+// participant, allowing CLI commands to run Round 1 (dkg-init) and Round 2
+// (dkg-finalize) in separate OS processes. Callers MUST store this file with
+// mode 0600 and delete it immediately after Finalize succeeds.
+type DKGParticipantState struct {
+	Index       int               `json:"index"`
+	Threshold   int               `json:"threshold"`
+	Total       int               `json:"total"`
+	Coeffs      []crypto.Scalar32 `json:"coeffs"`
+	Commitments []crypto.Point32  `json:"commitments"`
+}
+
+// ExportState exports the DKG participant's local polynomial coefficients and
+// commitments for process-separated CLI execution.
+func (d *DKGParticipant) ExportState() DKGParticipantState {
+	coeffs := make([]crypto.Scalar32, len(d.coeffs))
+	for i, c := range d.coeffs {
+		copy(coeffs[i][:], c.Bytes())
+	}
+	commits := make([]crypto.Point32, len(d.commits))
+	copy(commits, d.commits)
+	return DKGParticipantState{
+		Index:       d.index,
+		Threshold:   d.threshold,
+		Total:       d.total,
+		Coeffs:      coeffs,
+		Commitments: commits,
+	}
+}
+
+// Destroy overwrites this participant's polynomial coefficients and releases
+// its in-memory references after the caller has persisted the encrypted state.
+func (d *DKGParticipant) Destroy() {
+	if d == nil {
+		return
+	}
+	for _, coeff := range d.coeffs {
+		if coeff != nil {
+			coeff.Set(edwards25519.NewScalar())
+		}
+	}
+	d.coeffs = nil
+}
+
+// ImportDKGParticipantState restores a DKGParticipant from exported state and
+// verifies that every commitment matches its corresponding polynomial coefficient.
+func ImportDKGParticipantState(state DKGParticipantState) (*DKGParticipant, error) {
+	if state.Threshold < 2 || state.Total < state.Threshold || state.Index < 1 || state.Index > state.Total {
+		return nil, fmt.Errorf("threshold DKG: invalid state params index=%d t=%d n=%d", state.Index, state.Threshold, state.Total)
+	}
+	if len(state.Coeffs) != state.Threshold || len(state.Commitments) != state.Threshold {
+		return nil, fmt.Errorf("threshold DKG: state length mismatch coeffs=%d commits=%d want=%d",
+			len(state.Coeffs), len(state.Commitments), state.Threshold)
+	}
+	coeffs := make([]*edwards25519.Scalar, state.Threshold)
+	commits := make([]crypto.Point32, state.Threshold)
+	for k := 0; k < state.Threshold; k++ {
+		sc, err := crypto.ScalarFromBytes(state.Coeffs[k][:])
+		if err != nil {
+			return nil, fmt.Errorf("threshold DKG: invalid coeff %d: %w", k, err)
+		}
+		pt := (&edwards25519.Point{}).ScalarBaseMult(sc)
+		var expected crypto.Point32
+		copy(expected[:], pt.Bytes())
+		if expected != state.Commitments[k] {
+			return nil, fmt.Errorf("threshold DKG: commitment %d does not match coefficient", k)
+		}
+		coeffs[k] = sc
+		commits[k] = state.Commitments[k]
+	}
+	return &DKGParticipant{
+		index:     state.Index,
+		threshold: state.Threshold,
+		total:     state.Total,
+		coeffs:    coeffs,
+		commits:   commits,
+	}, nil
+}
+
 // NewDKGParticipant initializes one DKG participant for a t-of-n threshold wallet.
 func NewDKGParticipant(index, threshold, total int) (*DKGParticipant, error) {
 	if threshold < 2 || total < threshold || index < 1 || index > total {
@@ -271,6 +350,138 @@ type pendingThresholdNonce struct {
 	bindingDigest crypto.Hash32
 }
 
+// ThresholdPendingNonceState is the serializable single-use dual-nonce state
+// persisted between Round 1 and Round 2 when CLI signing runs across separate
+// OS processes. Callers MUST store it with 0600 permissions, prevent duplicate
+// session IDs, and delete it BEFORE calling Round2WithState.
+type ThresholdPendingNonceState struct {
+	SessionID     crypto.Hash32   `json:"session_id"`
+	Index         int             `json:"index"`
+	D             crypto.Scalar32 `json:"d"`
+	E             crypto.Scalar32 `json:"e"`
+	BindingDigest crypto.Hash32   `json:"binding_digest"`
+}
+
+// Round1WithState executes Round 1 and also returns the single-use dual-nonce
+// state for process-separated CLI signing. The in-memory nonce entry is cleared
+// after export so it cannot be reused within the same process.
+func (s *ThresholdCLSAGSigner) Round1WithState(session ThresholdCLSAGSession) (ThresholdRound1Commitment, ThresholdPendingNonceState, error) {
+	comm, err := s.Round1(session)
+	if err != nil {
+		return ThresholdRound1Commitment{}, ThresholdPendingNonceState{}, err
+	}
+	s.mu.Lock()
+	entry := s.pendingNonce[session.SessionID]
+	delete(s.pendingNonce, session.SessionID)
+	s.mu.Unlock()
+
+	var state ThresholdPendingNonceState
+	state.SessionID = session.SessionID
+	state.Index = s.share.Index
+	state.BindingDigest = entry.bindingDigest
+	copy(state.D[:], entry.d.Bytes())
+	copy(state.E[:], entry.e.Bytes())
+	entry.d.Set(edwards25519.NewScalar())
+	entry.e.Set(edwards25519.NewScalar())
+	return comm, state, nil
+}
+
+// Round1CommitmentFromState reconstructs the public Round 1 commitment from an
+// already-persisted nonce state. It never generates or stores fresh nonces.
+func (s *ThresholdCLSAGSigner) Round1CommitmentFromState(
+	session ThresholdCLSAGSession,
+	state ThresholdPendingNonceState,
+) (ThresholdRound1Commitment, error) {
+	if state.SessionID != session.SessionID {
+		return ThresholdRound1Commitment{}, fmt.Errorf("threshold CLSAG: nonce state session mismatch")
+	}
+	if state.Index != s.share.Index {
+		return ThresholdRound1Commitment{}, fmt.Errorf("threshold CLSAG: nonce state participant index mismatch")
+	}
+	if err := validateThresholdSessionForSigner(session, s.share.Threshold, s.share.Total, s.share.Index, true); err != nil {
+		return ThresholdRound1Commitment{}, err
+	}
+	if err := verifyThresholdOwnership(session, s.share.GroupSpendPub); err != nil {
+		return ThresholdRound1Commitment{}, err
+	}
+	if digest := thresholdSessionDigest(session); digest != state.BindingDigest {
+		return ThresholdRound1Commitment{}, fmt.Errorf("threshold CLSAG: session parameters changed since Round 1")
+	}
+	d, err := crypto.ScalarFromBytes(state.D[:])
+	if err != nil {
+		return ThresholdRound1Commitment{}, fmt.Errorf("threshold CLSAG: invalid pending nonce d: %w", err)
+	}
+	defer d.Set(edwards25519.NewScalar())
+	e, err := crypto.ScalarFromBytes(state.E[:])
+	if err != nil {
+		return ThresholdRound1Commitment{}, fmt.Errorf("threshold CLSAG: invalid pending nonce e: %w", err)
+	}
+	defer e.Set(edwards25519.NewScalar())
+
+	hpReal := crypto.HashToCurvePoint(session.RingKeys[session.RealIdx][:])
+	dlPt := (&edwards25519.Point{}).ScalarBaseMult(d)
+	drPt := (&edwards25519.Point{}).ScalarMult(d, hpReal)
+	elPt := (&edwards25519.Point{}).ScalarBaseMult(e)
+	erPt := (&edwards25519.Point{}).ScalarMult(e, hpReal)
+	var comm ThresholdRound1Commitment
+	comm.Index = s.share.Index
+	copy(comm.DL[:], dlPt.Bytes())
+	copy(comm.DR[:], drPt.Bytes())
+	copy(comm.EL[:], elPt.Bytes())
+	copy(comm.ER[:], erPt.Bytes())
+	return comm, nil
+}
+
+// Round2WithState executes Round 2 using a previously exported single-use
+// dual-nonce state from Round1WithState. The caller's state scalars are zeroed
+// before returning regardless of outcome.
+func (s *ThresholdCLSAGSigner) Round2WithState(
+	session ThresholdCLSAGSession,
+	state *ThresholdPendingNonceState,
+	partialKIs []ThresholdPartialKeyImage,
+	round1s []ThresholdRound1Commitment,
+	decoyResponses [][32]byte,
+) (ThresholdRound2Share, error) {
+	if state == nil {
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: missing pending nonce state")
+	}
+	defer func() {
+		clear(state.D[:])
+		clear(state.E[:])
+	}()
+	if state.SessionID != session.SessionID {
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: nonce state session mismatch")
+	}
+	if state.Index != s.share.Index {
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: nonce state participant index mismatch")
+	}
+	dScalar, err := crypto.ScalarFromBytes(state.D[:])
+	if err != nil {
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: invalid pending nonce d: %w", err)
+	}
+	eScalar, err := crypto.ScalarFromBytes(state.E[:])
+	if err != nil {
+		dScalar.Set(edwards25519.NewScalar())
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: invalid pending nonce e: %w", err)
+	}
+
+	s.mu.Lock()
+	if _, used := s.usedSessions[session.SessionID]; used {
+		s.mu.Unlock()
+		dScalar.Set(edwards25519.NewScalar())
+		eScalar.Set(edwards25519.NewScalar())
+		return ThresholdRound2Share{}, fmt.Errorf("threshold CLSAG: session %x already completed (nonce reuse forbidden)", session.SessionID[:8])
+	}
+	s.pendingNonce[session.SessionID] = &pendingThresholdNonce{
+		d:             dScalar,
+		e:             eScalar,
+		bindingDigest: state.BindingDigest,
+	}
+	s.mu.Unlock()
+
+	return s.Round2(session, partialKIs, round1s, decoyResponses)
+}
+
 // ThresholdCLSAGSigner is a participant's stateful local signing engine. It
 // enforces single-use dual nonces bound to the full session digest and
 // independently verifies ownership and the entire CLSAG transcript.
@@ -288,6 +499,29 @@ func NewThresholdCLSAGSigner(share ThresholdParticipantShare) *ThresholdCLSAGSig
 		pendingNonce: make(map[crypto.Hash32]*pendingThresholdNonce),
 		usedSessions: make(map[crypto.Hash32]struct{}),
 	}
+}
+
+// Destroy erases this signer's local secret share and any pending nonce
+// scalars. Callers that create a signer for one operation should defer it.
+func (s *ThresholdCLSAGSigner) Destroy() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, pending := range s.pendingNonce {
+		if pending != nil {
+			if pending.d != nil {
+				pending.d.Set(edwards25519.NewScalar())
+			}
+			if pending.e != nil {
+				pending.e.Set(edwards25519.NewScalar())
+			}
+		}
+		delete(s.pendingNonce, id)
+	}
+	clear(s.share.SecretShare[:])
+	clear(s.share.SharedViewPriv[:])
 }
 
 // AggregateThresholdKeyImage verifies every participant's partial key image

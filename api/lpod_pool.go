@@ -45,7 +45,7 @@ func (s *Server) restLPoDPool(w http.ResponseWriter, r *http.Request) {
 		"nominal_circulating_before_napro": nil,
 		"historical_issuance_proven":       nil,
 	}
-	for _, k := range []string{"balance_napro", "reward_inflow_napro", "leader_paid_napro", "angel_paid_napro",
+	for _, k := range []string{"balance_napro", "reward_inflow_napro", "leader_paid_napro", "pending_leader_napro", "angel_paid_napro",
 		"surplus_inflow_napro", "deficit_outflow_napro", "unfunded_liability_napro", "funding_debit_napro",
 		"total_guardian_stake_napro", "last_settled_height", "allocation_remaining_napro", "funding_height",
 		"funding_block_hash", "chain_anchor", "reconciliation_root", "finalized_height",
@@ -111,7 +111,7 @@ func (s *Server) restLPoDPool(w http.ResponseWriter, r *http.Request) {
 	}
 	for key, value := range map[string]uint64{
 		"balance_napro": c.State.Balance, "reward_inflow_napro": c.State.RewardInflow,
-		"leader_paid_napro": c.State.LeaderPaid, "angel_paid_napro": c.State.AngelPaid,
+		"leader_paid_napro": c.State.LeaderPaid, "pending_leader_napro": c.State.PendingLeader, "angel_paid_napro": c.State.AngelPaid,
 		"surplus_inflow_napro": c.State.SurplusInflow, "deficit_outflow_napro": c.State.DeficitOutflow,
 		"unfunded_liability_napro": c.State.UnfundedLiability, "funding_debit_napro": c.State.FundingDebit,
 		"total_guardian_stake_napro": c.PrincipalLocked, "allocation_remaining_napro": a.Remaining,

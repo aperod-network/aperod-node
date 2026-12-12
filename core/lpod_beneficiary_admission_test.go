@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,55 @@ func signHistoricalBeneficiaryAction(t *testing.T, action LPoDPositionAction, ow
 		t.Fatalf("signed historical control is invalid: %v", err)
 	}
 	return tx
+}
+
+func TestLPoDPositionActionRejectsCaseInsensitiveFieldCollisions(t *testing.T) {
+	action, owner, source, _ := beneficiaryAdmissionFixture(t)
+	tx := signHistoricalBeneficiaryAction(t, action, owner, source)
+	if _, err := tx.LPoDPositionAction(); err != nil {
+		t.Fatalf("canonical signed action rejected: %v", err)
+	}
+	var canonical LPoDPositionAction
+	if err := json.Unmarshal(tx.Extra, &canonical); err != nil {
+		t.Fatalf("decode canonical fixture: %v", err)
+	}
+
+	tests := []struct {
+		name, alias, conflictingValue string
+	}{
+		{name: "Action", alias: "action", conflictingValue: "2"},
+		{name: "Genesis", alias: "genesis", conflictingValue: "[]"},
+		{name: "PositionID", alias: "positionid", conflictingValue: "[]"},
+		{name: "Vault", alias: "vault", conflictingValue: "[1]"},
+		{name: "Nonce", alias: "nonce", conflictingValue: "1"},
+		{name: "Beneficiary", alias: "beneficiary", conflictingValue: `"another-wallet"`},
+		{name: "Owner", alias: "owner", conflictingValue: "[]"},
+		{name: "SourceTx", alias: "sourcetx", conflictingValue: "[]"},
+		{name: "SourceTx Unicode simple fold", alias: "ſourceTx", conflictingValue: "[]"},
+		{name: "SourceIndex", alias: "sourceindex", conflictingValue: "1"},
+		{name: "SourcePub", alias: "sourcepub", conflictingValue: "[]"},
+		{name: "Amount", alias: "amount", conflictingValue: "1"},
+		{name: "Blind", alias: "blind", conflictingValue: "[]"},
+		{name: "withdraw_amount_napro", alias: "WITHDRAW_AMOUNT_NAPRO", conflictingValue: `"8"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := strings.TrimSuffix(string(tx.Extra), "}") +
+				",\"" + test.alias + "\":" + test.conflictingValue + "}"
+			var decoded LPoDPositionAction
+			if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+				t.Fatalf("Go decoder did not recognize case alias %q: %v", test.alias, err)
+			}
+			if reflect.DeepEqual(decoded, canonical) {
+				t.Fatalf("Go decoder did not bind conflicting case alias %q", test.alias)
+			}
+			conflicting := *tx
+			conflicting.Extra = []byte(raw)
+			if _, err := conflicting.LPoDPositionAction(); err == nil {
+				t.Fatalf("accepted case-insensitive field collision %q", test.alias)
+			}
+		})
+	}
 }
 
 func TestLPoDBeneficiaryAdmissionRejectsUnsafeKeysBeforeReservations(t *testing.T) {

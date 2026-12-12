@@ -116,6 +116,10 @@ type Config struct {
 	// cfg.PeerWhitelist.  When empty, whitelist changes are lost on restart.
 	// Set to "-" to explicitly disable persistence.
 	WhitelistFile string
+	// AllowedPeersFile is the path to a JSON file used to persist dynamically
+	// admitted P2P TLS fingerprints across restarts. Static node.yaml pins
+	// remain immutable and cannot be removed via the runtime API.
+	AllowedPeersFile string
 	// MaxBlockIngestPerSec caps the number of blocks per second that any
 	// single peer may push to this node.  The dispatch goroutine sleeps as
 	// needed to honor the limit, creating TCP-level backpressure without
@@ -321,6 +325,7 @@ type Peer struct {
 	conn              net.Conn
 	addr              string
 	id                string
+	tlsFingerprint    string
 	height            uint64
 	mu                sync.Mutex
 	outbound          bool
@@ -552,6 +557,10 @@ type Host struct {
 	// from peer exchange, so private-address dial permission cannot be injected
 	// by MsgPeers.
 	whitelistDialTargets map[string]string
+
+	allowedPeersMu     sync.RWMutex
+	pinnedAllowedPeers map[string]struct{}
+	allowedPeers       map[string]struct{}
 
 	listener net.Listener
 	done     chan struct{}
@@ -1581,8 +1590,11 @@ func (h *Host) banTxFlooder(peerIP string, peer *Peer, violations int) {
 
 // Start binds the listener and begins accepting connections.
 func (h *Host) Start() error {
+	if err := h.initAllowedPeers(); err != nil {
+		return fmt.Errorf("p2p TLS peer verification: %w", err)
+	}
 	if h.cfg.TLSConfig != nil {
-		pinnedConfig, err := TLSConfigWithAllowedPeerFingerprints(h.cfg.TLSConfig, h.cfg.AllowedPeers)
+		pinnedConfig, err := TLSConfigWithDynamicAllowedPeerFingerprints(h.cfg.TLSConfig, h.isPeerFingerprintAllowed)
 		if err != nil {
 			return fmt.Errorf("p2p TLS peer verification: %w", err)
 		}
@@ -2797,6 +2809,7 @@ func (h *Host) handleConn(conn net.Conn, outbound bool, dialID, pendingID uint64
 	//      with a clear log line rather than partway through the Aperod
 	//      application handshake, and
 	//   b) PeerFingerprint is available before any application data flows.
+	var peerFingerprint string
 	if tlsConn, ok := conn.(*tls.Conn); ok {
 		if err := completeTLSHandshake(tlsConn, h.cfg.HandshakeTimeout); err != nil {
 			// releaseHS() via defer; no explicit call needed here.
@@ -2806,6 +2819,7 @@ func (h *Host) handleConn(conn net.Conn, outbound bool, dialID, pendingID uint64
 			return
 		}
 		fp := PeerFingerprint(conn)
+		peerFingerprint = fp
 		h.log.Debug("tls handshake ok", "addr", addr, "fingerprint", fp)
 
 		// Identity-conflict guard: reject any peer that presents the same
@@ -2831,14 +2845,7 @@ func (h *Host) handleConn(conn net.Conn, outbound bool, dialID, pendingID uint64
 		// Defense in depth: the same allow-list is enforced in VerifyConnection
 		// during the TLS handshake, before application traffic is accepted.
 		if h.cfg.TLSConfig != nil {
-			allowed := false
-			for _, a := range h.cfg.AllowedPeers {
-				if strings.EqualFold(strings.TrimSpace(a), fp) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
+			if !h.isPeerFingerprintAllowed(fp) {
 				h.log.Info("peer rejected: fingerprint not in allowed_peers list",
 					"addr", addr, "fingerprint", fp)
 				h.closeTransport(conn, "handleConn")
@@ -2850,9 +2857,10 @@ func (h *Host) handleConn(conn net.Conn, outbound bool, dialID, pendingID uint64
 
 	ingestRate := float64(h.cfg.MaxBlockIngestPerSec)
 	peer = &Peer{
-		conn:          conn,
-		addr:          addr,
-		outbound:      outbound,
+		conn:           conn,
+		addr:           addr,
+		tlsFingerprint: peerFingerprint,
+		outbound:       outbound,
 		pendingBlocks: make(map[crypto.Hash32]pendingBlockEntry),
 		ingestBucket: peerTokenBucket{
 			tokens:   ingestRate, // start full so first burst is free
