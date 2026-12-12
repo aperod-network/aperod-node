@@ -39,6 +39,7 @@ RELAY_TLS_FINGERPRINT="9ed7d6c10e6f21d2bf3f125e42eee1b76687b789bade4c70057f855cf
 MIN_STAKE_APRO=100000
 MIN_STAKE_BASE="10000000000000"
 RELEASE_ARCHIVE="aperod-mainnet-4499842.tar.gz"
+RELEASE_ARCHIVE_SHA256="554680e99cce59462300140b71c6b52a44ef007d03511328ea8828d1940ca95a"
 SOURCE_COMMIT="e95efb9f9f25b339899aac8232ccc5719a4f9e9d"
 AUTHORITY_FORK_SHA256="eba603fc797e2b6a6b7a8b951b689870e0be32de2eceb4257d22eba29176fa55"
 AVM_ACTIVATION_HEIGHT="1850000"
@@ -708,8 +709,8 @@ fi
 check_min_balance_or_abort
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
-STAGE_DIR="/var/tmp/aperod-mainnet-install-${TS}"
-cleanup() { [ -n "$STAGE_DIR" ] && rm -rf "$STAGE_DIR"; }
+STAGE_DIR=""
+cleanup() { if [ -n "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi; }
 trap cleanup EXIT
 
 if [ "$TEST_MODE" = "1" ]; then
@@ -763,14 +764,14 @@ else
     fi
   done
 
-  # [3/8] Download signed Mainnet release bundle & verify SHA-256
+  # [3/8] Download signed Mainnet release bundle & verify pinned SHA-256
   msg step_dl
-  mkdir -p "$STAGE_DIR"
-  curl -fsSL "${RELEASE_BASE_URL}/SHA256SUMS" -o "${STAGE_DIR}/SHA256SUMS"
+  STAGE_DIR="$(mktemp -d /var/tmp/aperod-mainnet-install.XXXXXXXXXX)"
+  chmod 700 "$STAGE_DIR"
   curl -fSL --retry 3 --retry-delay 5 --continue-at - \
     "${RELEASE_BASE_URL}/${RELEASE_ARCHIVE}" -o "${STAGE_DIR}/${RELEASE_ARCHIVE}"
   msg step_sha
-  run_with_progress "" bash -c "cd '${STAGE_DIR}' && sha256sum -c SHA256SUMS"
+  run_with_progress "" bash -c "printf '%s  %s\n' '${RELEASE_ARCHIVE_SHA256}' '${STAGE_DIR}/${RELEASE_ARCHIVE}' | sha256sum -c -"
 
   # [4/8] Extract archive with live size progress
   msg step_extract
@@ -830,23 +831,24 @@ PYLBL
 )"
 fi
 
-python3 - "$VAL_KEY_PATH" "$VAL_PRIV_HEX" <<'PYKEY'
+python3 -c '
 import os, sys
-p, priv_hex = sys.argv[1], sys.argv[2]
-raw = bytes.fromhex(priv_hex)
+p = sys.argv[1]
+raw = bytes.fromhex(sys.stdin.read().strip())
 fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 try:
     os.write(fd, raw)
 finally:
     os.close(fd)
-PYKEY
+' "$VAL_KEY_PATH" <<< "$VAL_PRIV_HEX"
 # Clear private key from shell memory; stake-v4 reads VAL_KEY_PATH directly
 unset VAL_PRIV_HEX KEYGEN_OUT
 
 NODE_CFG="${INSTALL_DIR}/payload/config/node.yaml"
-STAKE_API_KEY="$(python3 - "$NODE_CFG" "$REWARD_ADDRESS" "$RELAY_TLS_FINGERPRINT" "$STAKE_API_KEY" <<'PYCFG'
-import json, secrets, sys
-p, addr, relay_fp, explicit_key = sys.argv[1], sys.argv[2], sys.argv[3].strip().lower(), sys.argv[4].strip()
+STAKE_API_KEY="$(APEROD_EXPLICIT_API_KEY="$STAKE_API_KEY" python3 - "$NODE_CFG" "$REWARD_ADDRESS" "$RELAY_TLS_FINGERPRINT" <<'PYCFG'
+import json, os, secrets, sys
+p, addr, relay_fp = sys.argv[1], sys.argv[2], sys.argv[3].strip().lower()
+explicit_key = os.environ.get("APEROD_EXPLICIT_API_KEY", "").strip()
 cfg = json.load(open(p, "r", encoding="utf-8"))
 consensus = cfg.setdefault("consensus", {})
 if addr:
@@ -917,16 +919,16 @@ mkdir -p "$DATA_DIR"
 if [ ! -f "$P2P_KEY_PATH" ] || [ "$(stat -c '%s' "$P2P_KEY_PATH" 2>/dev/null || echo 0)" != "64" ]; then
   P2P_KEYGEN_OUT="$("${BIN_DIR}/aperod" wallet keygen)"
   P2P_PRIV_HEX="$(printf '%s\n' "$P2P_KEYGEN_OUT" | awk '/^Private:/ {print $2}' | tr -d '[:space:]')"
-  python3 - "$P2P_KEY_PATH" "$P2P_PRIV_HEX" <<'PYP2P'
+  python3 -c '
 import os, sys
-p, priv_hex = sys.argv[1], sys.argv[2]
-raw = bytes.fromhex(priv_hex)
+p = sys.argv[1]
+raw = bytes.fromhex(sys.stdin.read().strip())
 fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 try:
     os.write(fd, raw)
 finally:
     os.close(fd)
-PYP2P
+' "$P2P_KEY_PATH" <<< "$P2P_PRIV_HEX"
   unset P2P_PRIV_HEX P2P_KEYGEN_OUT
 fi
 if [ "$TEST_MODE" != "1" ]; then
