@@ -233,3 +233,62 @@ func TestLPoDTopUpBeneficiaryAdmissionCannotBypassDepositPolicy(t *testing.T) {
 		t.Fatalf("valid top-up control rejected: %v", err)
 	}
 }
+
+func TestLPoDPayoutRejectsConflictingCaseVariantAuthorization(t *testing.T) {
+	action, _, _, _ := beneficiaryAdmissionFixture(t)
+	otherAction, _, _, _ := beneficiaryAdmissionFixture(t)
+	auth := LPoDPayoutAuthorization{
+		Leader: action.Beneficiary,
+		Digest: crypto.HashStr("lpod-payout-case-variant-canonical"),
+	}
+	canonical, err := json.Marshal(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	control := Transaction{Version: TxVersionLPoDPayout, Extra: canonical}
+	if err := control.Validate(); err != nil {
+		t.Fatalf("canonical payout authorization rejected: %v", err)
+	}
+
+	conflictingDigest := auth.Digest
+	conflictingDigest[0] ^= 1
+	conflictingDigestJSON, err := json.Marshal(conflictingDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "Leader conflicts with leader",
+			raw: strings.Replace(
+				string(canonical),
+				`"leader":`,
+				`"Leader":"`+string(otherAction.Beneficiary)+`","leader":`,
+				1,
+			),
+		},
+		{
+			name: "Digest conflicts with digest",
+			raw: strings.Replace(
+				string(canonical),
+				`"digest":`,
+				`"Digest":`+string(conflictingDigestJSON)+`,"digest":`,
+				1,
+			),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.raw == string(canonical) {
+				t.Fatal("test mutation did not match canonical JSON")
+			}
+			tx := Transaction{Version: TxVersionLPoDPayout, Extra: []byte(tc.raw)}
+			if err := tx.Validate(); err == nil {
+				t.Fatal("payout with conflicting case-variant authorization fields was accepted")
+			}
+		})
+	}
+}

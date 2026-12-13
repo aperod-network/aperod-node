@@ -85,11 +85,55 @@ func LoadOrSaveP2PIdentity(keyPath string, resetIdentity bool) (*tls.Config, str
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
 		return nil, "", false, fmt.Errorf("p2p/transport: create identity key dir: %w", err)
 	}
-	if err := os.WriteFile(keyPath, []byte(priv), 0600); err != nil {
+	if err := writeP2PIdentityAtomic(keyPath, []byte(priv)); err != nil {
 		return nil, "", false, fmt.Errorf("p2p/transport: save identity key to %s: %w", keyPath, err)
 	}
 	cfg, fp, err := nodeConfigFromKey(priv, pub)
 	return cfg, fp, true, err
+}
+
+// writeP2PIdentityAtomic writes the raw Ed25519 identity key via a mode-0600
+// sibling temporary file, fsyncs it, and atomically renames it into place.
+// Using os.Rename avoids partial keys on crash and never follows a symlink at
+// keyPath (replaces only after Lstat verification above).
+func writeP2PIdentityAtomic(keyPath string, data []byte) error {
+	dir := filepath.Dir(keyPath)
+	tmp, err := os.CreateTemp(dir, ".p2p_identity.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(keyPath); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("identity key path %s is not a regular file", keyPath)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(tmpName, keyPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func validateP2PIdentityFile(path string, info os.FileInfo) error {

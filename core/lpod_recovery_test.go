@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aperod/aperod/crypto"
@@ -142,5 +143,65 @@ func TestLPoDRecoveryProofAndVersionBinding(t *testing.T) {
 		if _, err := changed.LPoDPositionAction(); err == nil {
 			t.Fatal("mutated recovery authorization accepted")
 		}
+	}
+}
+
+func TestDecodeLPoDRecoveryExtraRejectsConflictingCaseVariants(t *testing.T) {
+	action, _, _, _ := beneficiaryAdmissionFixture(t)
+	action.Action, action.Nonce = LPoDWithdraw, 1
+	auth := LPoDRecoveryAuthorization{
+		Withdrawal:  action,
+		Beneficiary: action.Beneficiary,
+	}
+	canonical, err := json.Marshal(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeLPoDRecoveryExtra(canonical); err != nil {
+		t.Fatalf("canonical recovery authorization rejected: %v", err)
+	}
+
+	_, spend, _, err := crypto.DecodeAddress(action.Beneficiary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherView, err := crypto.PublicKeyFromPrivate(crypto.ScalarFromUint64(31))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBeneficiary := crypto.EncodeAddress(crypto.MainnetByte, spend, otherView)
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "nested Action conflicts with action",
+			raw: strings.Replace(
+				string(canonical),
+				`"Action":2`,
+				`"action":1,"Action":2`,
+				1,
+			),
+		},
+		{
+			name: "outer Beneficiary conflicts with beneficiary",
+			raw: strings.Replace(
+				string(canonical),
+				`},"beneficiary":`,
+				`},"Beneficiary":"`+string(otherBeneficiary)+`","beneficiary":`,
+				1,
+			),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.raw == string(canonical) {
+				t.Fatal("test mutation did not match canonical JSON")
+			}
+			if _, err := DecodeLPoDRecoveryExtra([]byte(tc.raw)); err == nil {
+				t.Fatal("conflicting case-variant fields were accepted")
+			}
+		})
 	}
 }
