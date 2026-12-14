@@ -5,6 +5,41 @@ completed on the new OVH server. It is not yet a public install
 recipe: a signed chain anchor does not prove a compatible node release, peer
 access, or validator admission.
 
+## Signed public node release `v0.1.2` (2026-12-13)
+
+A signed, reproducible Linux `amd64` binary release is published at
+`https://github.com/aperod-network/aperod-node/releases/tag/v0.1.2` without
+modifying the historical `v0.1.1-p2p` tag:
+
+- **Source revision**: public `main` commit
+  `38ebcb1d8e57c557e43b0b518d8b7cb52afa6f58` (tree
+  `d381fd3c2dbbce282d177d43d1235d1f8cf633f2`), with all 10 public CI checks
+  passing (`go build & vet & test`, `Whole-tree publication security`, CodeQL,
+  and `install-node.sh` smoke tests).
+- **Toolchain & reproducibility**: built with Go `1.26.12` (`CGO_ENABLED=0`,
+  `GOOS=linux`, `GOARCH=amd64`, `GOAMD64=v1`, `-trimpath -buildvcs=false
+  -ldflags="-s -w -buildid="`). Two independent builds produced identical bytes.
+- **Verified digests**:
+  - `aperod-node-linux-amd64` (`15,978,622` bytes):
+    `da11524c5ad31d54b0025239688014fd4b6ef0e4834edfe24239d3191926de3f`
+  - `aperod-node-v0.1.2-linux-amd64.tar.gz`:
+    `baf74cc0ea5d216e106dcb27ff60c151ec5c9155372b89c782d8d220a2e94691`
+  - `SHA256SUMS`:
+    `ef9ef3212ae3b42b` (full digest recorded in `verification.json`)
+- **Cryptographic signature**: `SHA256SUMS.sig.json` carries an Ed25519
+  signature over `aperod/public-node-release-sha256sums/v1\0` + `SHA256SUMS`
+  from the pinned off-chain operator key
+  `b7856ced0d054db115b3f547cb1e2c5cdc3ec87be3e2461e9d2d7f874c392f15`, verified
+  independently against `SHA256SUMS` before upload.
+- **Isolated smoke check**: `scripts/smoke-node-release.py` confirmed valid
+  config acceptance, malformed config rejection, loopback `/health` HTTP 200,
+  and clean `SIGTERM` shutdown (exit 0) without production state or operator
+  keys.
+- **Boundary**: this release distributes the signed public node executable and
+  checksums only. It does **not** include a Mainnet bootstrap database snapshot
+  or grant validator admission; Mainnet onboarding still requires the signed
+  snapshot and peer allow-list steps below.
+
 ## Operator trust transition and 2026-12-10 rehearsal (height 4,499,842)
 
 The source pins the dedicated off-chain operator public key

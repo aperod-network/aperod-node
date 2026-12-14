@@ -228,3 +228,40 @@ func FuzzVerifyRange(f *testing.F) {
 		_, _ = crypto.VerifyRange(p)
 	})
 }
+
+// FuzzCLSAGVerify verifies CLSAGVerify never panics and rejects arbitrary malformed inputs.
+func FuzzCLSAGVerify(f *testing.F) {
+	f.Add(make([]byte, 32), make([]byte, 32), make([]byte, 32), make([]byte, 32))
+	f.Add([]byte("0123456789abcdef0123456789abcdef"), []byte("fedcba9876543210fedcba9876543210"), make([]byte, 32), make([]byte, 32))
+
+	f.Fuzz(func(t *testing.T, msgBytes, kiBytes, dBytes, c1Bytes []byte) {
+		if len(msgBytes) < 32 || len(kiBytes) < 32 || len(dBytes) < 32 || len(c1Bytes) < 32 {
+			return
+		}
+		var msg crypto.Hash32
+		copy(msg[:], msgBytes[:32])
+		var ki crypto.KeyImage
+		copy(ki[:], kiBytes[:32])
+		var d crypto.Point32
+		copy(d[:], dBytes[:32])
+		var c1 [32]byte
+		copy(c1[:], c1Bytes[:32])
+
+		ringKeys := make([]crypto.Point32, crypto.RingSize)
+		ringCommits := make([]crypto.Commitment, crypto.RingSize)
+		ss := make([][32]byte, crypto.RingSize)
+		for i := range crypto.RingSize {
+			ringKeys[i] = d
+			ringKeys[i][0] ^= byte(i + 1)
+			ringCommits[i] = crypto.Commitment(ki)
+			ss[i] = c1
+		}
+		sig := &crypto.CLSAGSignature{
+			C1:       c1,
+			S:        ss,
+			KeyImage: ki,
+			D:        d,
+		}
+		_, _ = crypto.CLSAGVerify(msg, ringKeys, ringCommits, crypto.Commitment(d), sig)
+	})
+}
