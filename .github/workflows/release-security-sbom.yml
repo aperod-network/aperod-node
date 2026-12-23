@@ -40,7 +40,9 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
       - name: Verify SBOM generator unit tests
-        run: python3 -m unittest -v deploy/test_generate_go_sbom.py
+        run: |
+          python3 -m unittest -v deploy/test_generate_go_sbom.py
+          python3 -m unittest -v deploy/test_release_asset_manifest.py
 
       - name: Reproducible linux/amd64 build check
         run: |
@@ -61,7 +63,7 @@ jobs:
       - name: Run govulncheck (binary mode, fail-closed)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode=binary dist-release/aperod-node-linux-amd64
 
-      - name: Generate BUILDINFO.txt, CycloneDX SBOM and SHA256SUMS
+      - name: Generate and verify release asset manifests
         run: |
           RELEASE_VER="${GITHUB_REF_NAME:-dev}"
           go version -m dist-release/aperod-node-linux-amd64 \
@@ -72,18 +74,23 @@ jobs:
             --binary dist-release/aperod-node-linux-amd64 \
             --output dist-release/sbom.cdx.json \
             --release-version "$RELEASE_VER"
+          python3 deploy/release-asset-manifest.py \
+            --write --directory dist-release
           (
             cd dist-release
-            sha256sum aperod-node-linux-amd64 BUILDINFO.txt sbom.cdx.json > SHA256SUMS
+            sha256sum aperod-node-linux-amd64 BUILDINFO.txt sbom.cdx.json verification.json > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
+          python3 deploy/release-asset-manifest.py \
+            --verify --directory dist-release
 
-      - name: Upload SBOM, BUILDINFO and SHA256SUMS artifacts
+      - name: Upload SBOM verification artifacts
         uses: actions/upload-artifact@v4
         with:
           name: aperod-node-sbom-and-sums
           path: |
             dist-release/BUILDINFO.txt
             dist-release/sbom.cdx.json
+            dist-release/verification.json
             dist-release/SHA256SUMS
           retention-days: 90
