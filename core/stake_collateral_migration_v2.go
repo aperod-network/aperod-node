@@ -293,6 +293,7 @@ func (r *ValidatorRegistry) validateStakeCollateralMigrationV2(
 	genesis crypto.Hash32,
 	activation uint64,
 	utxos *UTXOSet,
+	replay bool,
 ) ([]int, error) {
 	if activation == 0 || height < activation || a.Genesis != genesis {
 		return nil, fmt.Errorf("stake collateral migration v2: not configured, pre-activation, or cross-chain")
@@ -365,7 +366,8 @@ func (r *ValidatorRegistry) validateStakeCollateralMigrationV2(
 		if err != nil {
 			return nil, fmt.Errorf("stake collateral migration v2: spentness lookup failed: %w", err)
 		}
-		if spent && lot.StakeKeyImage != requested.OwnerKeyImage {
+		// A committed migration already spent its own image.
+		if spent && !replay && lot.StakeKeyImage != requested.OwnerKeyImage {
 			return nil, fmt.Errorf("stake collateral migration v2: owner key image is already spent")
 		}
 		indices[i] = found
@@ -376,6 +378,7 @@ func (r *ValidatorRegistry) validateStakeCollateralMigrationV2(
 func (r *ValidatorRegistry) applyStakeCollateralMigrationV2Locked(
 	a StakeCollateralMigrationAuthorizationV2,
 	height uint64,
+	replay bool,
 ) error {
 	if r.hasPendingSlashLocked(a.PubKey.Hex()) {
 		return fmt.Errorf("stake collateral migration v2: blocked while slash settlement is pending")
@@ -386,9 +389,16 @@ func (r *ValidatorRegistry) applyStakeCollateralMigrationV2Locked(
 	}
 	indices, err := r.validateStakeCollateralMigrationV2(
 		a, height, entry.StakeMigrationNonce+1, entry,
-		r.stakeCollateralMigrationGenesis, r.stakeCollateralMigrationActivation, r.utxos,
+		r.stakeCollateralMigrationGenesis, r.stakeCollateralMigrationActivation, r.utxos, replay,
 	)
 	if err != nil {
+		return err
+	}
+	images := make([]crypto.KeyImage, 0, len(a.Lots))
+	for _, lot := range a.Lots {
+		images = append(images, lot.OwnerKeyImage)
+	}
+	if err := r.burnCollateralKeyImagesLocked(images); err != nil {
 		return err
 	}
 	markStakeCollateralMigrationV2(entry, a, indices, height)

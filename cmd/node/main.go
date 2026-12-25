@@ -3178,7 +3178,7 @@ func run() error {
 			// by CommitRawBlockWithAVM.
 			// Index stake-bearing blocks for the db-index fast-path startup scan.
 			for _, tx := range block.Txs {
-				if tx.IsStake() {
+				if tx.AffectsValidatorRegistry() {
 					if sbErr := db.PutStakeBlockHeight(block.Header.Height); sbErr != nil {
 						startupIndexWriteFailed.Store(true)
 						log.Warn("failed to index stake block",
@@ -3279,7 +3279,7 @@ func run() error {
 			// Key-image markers are part of the canonical CommitRawBlockWithAVM
 			// batch for local and inbound blocks.
 			for _, tx := range block.Txs {
-				if tx.IsStake() {
+				if tx.AffectsValidatorRegistry() {
 					if sbErr := db.PutStakeBlockHeight(h); sbErr != nil {
 						log.Warn("failed to index stake block",
 							"height", h, "err", sbErr)
@@ -5082,6 +5082,21 @@ func rebuildKeyImagesFromBlocks(blockStore *store.DB, tipHeight uint64, utxos *c
 				utxos.MarkSpent(keyImage)
 				valid[keyImage] = true
 				if canonical, cErr := crypto.CanonicalKeyImage(keyImage); cErr == nil {
+					valid[canonical] = true
+				}
+				count++
+			}
+			images, imagesErr := core.CollateralMigrationKeyImages(tx)
+			if imagesErr != nil {
+				scanComplete = false
+				log.Error("--rebuild-key-images: invalid collateral migration payload",
+					"height", h, "err", imagesErr)
+				continue
+			}
+			for _, image := range images {
+				utxos.MarkSpent(image)
+				valid[image] = true
+				if canonical, cErr := crypto.CanonicalKeyImage(image); cErr == nil {
 					valid[canonical] = true
 				}
 				count++

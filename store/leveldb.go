@@ -1037,6 +1037,13 @@ func (d *DB) commitRawBlock(hash crypto.Hash32, height uint64, data []byte, writ
 				}
 				batch.Put(keyImageSpentKey(keyImage), []byte{0x01})
 			}
+			images, err := core.CollateralMigrationKeyImages(tx)
+			if err != nil {
+				return fmt.Errorf("decode collateral key images for atomic index: %w", err)
+			}
+			for _, image := range images {
+				batch.Put(keyImageSpentKey(image), []byte{0x01})
+			}
 		}
 		if err := appendCanonicalSlashBranchBodyChunks(batch, &committedBlock, height, hash); err != nil {
 			return err

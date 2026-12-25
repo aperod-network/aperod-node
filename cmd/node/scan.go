@@ -118,7 +118,7 @@ func replayStakeRegistryFromIndex(
 		}
 		hasStake := false
 		for _, tx := range block.Txs {
-			if tx.IsStake() {
+			if tx.AffectsValidatorRegistry() {
 				hasStake = true
 				break
 			}
@@ -788,6 +788,17 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 						return startupScanResult{}, fmt.Errorf("persist stake key image at block %d: %w", h, err)
 					}
 				}
+				images, imagesErr := core.CollateralMigrationKeyImages(tx)
+				if imagesErr != nil {
+					return startupScanResult{}, fmt.Errorf("scan block %d collateral key images: %w", h, imagesErr)
+				}
+				for _, image := range images {
+					p.UTXOs.MarkSpent(image)
+					kiCount++
+					if err := p.DB.MarkKeyImageSpent(image); err != nil {
+						return startupScanResult{}, fmt.Errorf("persist collateral key image at block %d: %w", h, err)
+					}
+				}
 				if txIdx != 0 || !tx.IsCoinbase() {
 					txCount++
 				}
@@ -797,7 +808,7 @@ func runStartupScan(p startupScanParams) (startupScanResult, error) {
 		// Goals 3+4: replay stake transactions.
 		hasStake := false
 		for _, tx := range b.Txs {
-			if tx.IsStake() {
+			if tx.AffectsValidatorRegistry() {
 				hasStake = true
 				break
 			}

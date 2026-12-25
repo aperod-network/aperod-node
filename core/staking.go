@@ -665,6 +665,7 @@ type ValidatorRegistry struct {
 	stakeSlashSettlementActivation     uint64
 	slashProofVerifier                 func(proof SlashBlockProof, inclusionHeight uint64) (VerifiedSlashBlockProof, error)
 	slashedEvents                      map[crypto.Hash32]*SlashedEventRecord
+	insertedCollateralImages           []crypto.KeyImage // current block only
 	stakeKeyImageActivation            uint64
 	signatureFork                      atomic.Pointer[ValidatorAuthorityFork]
 	signatureAdmissionHeight           atomic.Uint64
@@ -946,7 +947,7 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyStakeCollateralMigrationV1Locked(a, height)
+		return r.applyStakeCollateralMigrationV1Locked(a, height, false)
 	}
 	if IsStakeCollateralMigrationExtraV2(tx.Extra) {
 		a, err := decodeStakeCollateralMigrationTransactionV2(tx)
@@ -955,7 +956,7 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyStakeCollateralMigrationV2Locked(a, height)
+		return r.applyStakeCollateralMigrationV2Locked(a, height, false)
 	}
 	r.mu.RLock()
 	keyImageActivation := r.stakeKeyImageActivation
@@ -1201,14 +1202,14 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 		if err != nil {
 			return nil, err
 		}
-		return nil, r.applyStakeCollateralMigrationV1Locked(a, height)
+		return nil, r.applyStakeCollateralMigrationV1Locked(a, height, false)
 	}
 	if IsStakeCollateralMigrationExtraV2(tx.Extra) {
 		a, err := decodeStakeCollateralMigrationTransactionV2(tx)
 		if err != nil {
 			return nil, err
 		}
-		return nil, r.applyStakeCollateralMigrationV2Locked(a, height)
+		return nil, r.applyStakeCollateralMigrationV2Locked(a, height, false)
 	}
 	switch len(tx.Extra) {
 
@@ -1412,6 +1413,12 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 	snapSlashed := deepCopySlashedEvents(r.slashedEvents)
 	var stakedKeys []UTXOKey
 	var slashConsumed []*UTXO
+	r.insertedCollateralImages = nil
+	unburn := func(images []crypto.KeyImage) {
+		for _, image := range images {
+			r.utxos.unmarkCollateralKeyImage(image)
+		}
+	}
 
 	for _, tx := range txs {
 		if tx.IsStakeSlashSettlement() {
@@ -1425,6 +1432,7 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 				for _, u := range slashConsumed {
 					r.utxos.RestoreStakedFromSlash(u)
 				}
+				unburn(r.insertedCollateralImages)
 				return func() {}, txErr
 			}
 			slashConsumed = append(slashConsumed, consumed...)
@@ -1445,6 +1453,7 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 			for _, u := range slashConsumed {
 				r.utxos.RestoreStakedFromSlash(u)
 			}
+			unburn(r.insertedCollateralImages)
 			return func() {}, txErr
 		}
 		if k != nil {
@@ -1458,11 +1467,14 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 	snapSlashedFinal := snapSlashed
 	stakedFinal := stakedKeys
 	slashConsumedFinal := slashConsumed
+	imagesFinal := r.insertedCollateralImages
+	r.insertedCollateralImages = nil
 	rollback = func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.validators = snapFinal
 		r.slashedEvents = snapSlashedFinal
+		unburn(imagesFinal)
 		for _, sk := range stakedFinal {
 			r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
 		}
@@ -1649,10 +1661,19 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				CollateralLots: append([]StakeCollateralLot(nil), se.collateralLots...),
 			}
 			indices, err := r.validateStakeCollateralMigrationV1(
-				a, height, se.migrationNonce+1, entry, migrationGenesis, migrationActivation, utxos,
+				a, height, se.migrationNonce+1, entry, migrationGenesis, migrationActivation, utxos, false,
 			)
 			if err != nil {
 				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			for _, lot := range a.Lots {
+				canonical, err := crypto.CanonicalKeyImage(lot.OwnerKeyImage)
+				if err != nil {
+					return fmt.Errorf("stake tx[%d]: invalid owner key image: %w", i, err)
+				}
+				if _, spentHere := blockInputKeyImages[canonical]; spentHere {
+					return fmt.Errorf("stake tx[%d]: collateral source is also spent in this block", i)
+				}
 			}
 			markStakeCollateralMigrationV1(entry, a, indices, height)
 			se.migrationNonce = a.Nonce
@@ -1680,10 +1701,19 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				CollateralLots: append([]StakeCollateralLot(nil), se.collateralLots...),
 			}
 			indices, err := r.validateStakeCollateralMigrationV2(
-				a, height, se.migrationNonce+1, entry, migrationGenesis, migrationActivation, utxos,
+				a, height, se.migrationNonce+1, entry, migrationGenesis, migrationActivation, utxos, false,
 			)
 			if err != nil {
 				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			for _, lot := range a.Lots {
+				canonical, err := crypto.CanonicalKeyImage(lot.OwnerKeyImage)
+				if err != nil {
+					return fmt.Errorf("stake tx[%d]: invalid owner key image: %w", i, err)
+				}
+				if _, spentHere := blockInputKeyImages[canonical]; spentHere {
+					return fmt.Errorf("stake tx[%d]: collateral source is also spent in this block", i)
+				}
 			}
 			markStakeCollateralMigrationV2(entry, a, indices, height)
 			se.migrationNonce = a.Nonce
@@ -2226,14 +2256,14 @@ func (r *ValidatorRegistry) replayOneTxLocked(tx Transaction, height uint64) err
 		if err != nil {
 			return fmt.Errorf("replay: %w", err)
 		}
-		return r.applyStakeCollateralMigrationV1Locked(a, height)
+		return r.applyStakeCollateralMigrationV1Locked(a, height, true)
 	}
 	if IsStakeCollateralMigrationExtraV2(tx.Extra) {
 		a, err := decodeStakeCollateralMigrationTransactionV2(tx)
 		if err != nil {
 			return fmt.Errorf("replay: %w", err)
 		}
-		return r.applyStakeCollateralMigrationV2Locked(a, height)
+		return r.applyStakeCollateralMigrationV2Locked(a, height, true)
 	}
 	switch len(tx.Extra) {
 
