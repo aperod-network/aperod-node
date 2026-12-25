@@ -13,7 +13,7 @@ func TestCommitRawBlockPersistsCollateralMigrationKeyImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	_, validator, err := crypto.GenerateValidatorKey()
 	if err != nil {
 		t.Fatal(err)

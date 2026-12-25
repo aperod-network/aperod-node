@@ -20,7 +20,7 @@ import (
 const (
 	AVMCheckpointVersion       uint32 = 1
 	AVMCheckpointQuorumVersion uint32 = 2
-	MaxAVMCheckpointReplay     uint64 = 1_000_000
+	MaxAVMCheckpointReplay     uint64 = 10_000_000
 	maxAVMCheckpointFileBytes         = 512 << 20
 	maxAVMCheckpointEntries           = 10_000_000
 )

@@ -18,7 +18,7 @@ func (s collateralRingStore) SampleRingMembers(int, map[crypto.Point32]bool) ([]
 
 // A migrated and slashed source output must never become spendable again.
 func TestMigratedCollateralCannotBeSpentAfterSlash(t *testing.T) {
-	amount := uint64(MinStakeNAPR)
+	amount := MinStakeNAPR
 	genesis, _, _, owner, owned, migration, proof, registry, utxos :=
 		makeSlashSettlementFixture(t, []uint64{amount})
 	image := migration.Lots[0].OwnerKeyImage
