@@ -53,8 +53,10 @@ func TestB2TestBucketPinnedRestore(t *testing.T) {
 			configuredCount++
 		}
 	}
-	if configuredCount == 0 {
-		t.Skip("dedicated B2 test-bucket configuration is not set")
+	// Credentials alone do not opt in: retired-provider keys can linger in the
+	// environment. Naming a dedicated test bucket is what enables the run.
+	if bucketID == "" && bucketName == "" {
+		t.Skip("dedicated B2 test bucket is not configured")
 	}
 	if configuredCount != len(configured) {
 		t.Fatal("incomplete dedicated B2 test-bucket configuration")

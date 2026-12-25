@@ -372,6 +372,15 @@ func persistBlockToDB(db *store.DB, block *core.Block) error {
 				return fmt.Errorf("mark stake key image spent: %w", err)
 			}
 		}
+		images, imagesErr := core.CollateralMigrationKeyImages(tx)
+		if imagesErr != nil {
+			return fmt.Errorf("decode collateral key images: %w", imagesErr)
+		}
+		for _, image := range images {
+			if err := db.MarkKeyImageSpent(image); err != nil {
+				return fmt.Errorf("mark collateral key image spent: %w", err)
+			}
+		}
 		for i, out := range tx.Outputs {
 			su := &store.StoredUTXO{
 				TxHash:         txHash,
@@ -391,7 +400,7 @@ func persistBlockToDB(db *store.DB, block *core.Block) error {
 
 	// 3. Index stake-bearing blocks for the db-index fast-path startup scan.
 	for _, tx := range block.Txs {
-		if tx.IsStake() {
+		if tx.AffectsValidatorRegistry() {
 			if sbErr := db.PutStakeBlockHeight(block.Header.Height); sbErr != nil {
 				return fmt.Errorf("put stake block height: %w", sbErr)
 			}

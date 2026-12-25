@@ -718,6 +718,18 @@ func (r *ValidatorRegistry) applyStakeSlashSettlementLocked(
 		}
 	}
 
+	// Lots migrated before migration burned the image are closed here.
+	images := make([]crypto.KeyImage, 0, len(batchCuts))
+	for _, cut := range batchCuts {
+		images = append(images, cut.lot.OwnerKeyImage)
+	}
+	if err := r.burnCollateralKeyImagesLocked(images); err != nil {
+		for _, prev := range consumed {
+			r.utxos.RestoreStakedFromSlash(prev)
+		}
+		return nil, fmt.Errorf("stake slash settlement v1: %w", err)
+	}
+
 	rec := existing
 	if rec == nil {
 		rec = &SlashedEventRecord{
