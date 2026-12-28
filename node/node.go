@@ -77,6 +77,7 @@ func New(cfg *Config, log *slog.Logger) (*Node, error) {
 	}
 	mempoolCfg := core.DefaultMempoolConfig()
 	mempoolCfg.Network = cfg.Network
+	mempoolCfg.OutputKeyUniquenessActivationHeight = cfg.SecurityHardeningActivationHeight
 	mempoolCfg.CurrentHeight = chain.Height
 	mempool := core.NewMempool(mempoolCfg)
 

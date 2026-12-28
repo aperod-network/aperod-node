@@ -77,12 +77,165 @@ func makeTx(fee uint64, kiIdx int) core.Transaction {
 	}
 }
 
+func makeOutputKeyMempool(t *testing.T, maxSize int, ttl time.Duration) *core.Mempool {
+	t.Helper()
+	return core.NewMempool(core.MempoolConfig{
+		MaxSize:                             maxSize,
+		MaxBytes:                            1 << 20,
+		MaxTxSize:                           1_000_000,
+		TTL:                                 ttl,
+		BaseFeePerByte:                      1,
+		RingCTV4ActivationHeight:            100,
+		CurrentHeight:                       func() uint64 { return 0 },
+		OutputKeyUniquenessActivationHeight: 1,
+	}, silentLogger())
+}
+
 // silentLogger discards all log output so test output stays clean.
 func silentLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+
+func TestMempool_RejectsPendingDuplicateOutputKey(t *testing.T) {
+	pool := makeOutputKeyMempool(t, 10, time.Hour)
+	sample := makeTx(0, 999)
+	minFee := uint64(sample.Size())
+	first := makeTx(minFee, 1)
+	second := makeTx(minFee, 2)
+	second.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+
+	if err := pool.Add(first); err != nil {
+		t.Fatalf("add first transaction: %v", err)
+	}
+	if err := pool.Add(second); err == nil {
+		t.Fatal("mempool accepted two pending transactions with the same output key")
+	}
+	if pool.Count() != 1 {
+		t.Fatalf("pending transaction count = %d, want 1", pool.Count())
+	}
+	pool.Remove(first.Hash())
+	if err := pool.Add(second); err != nil {
+		t.Fatalf("output key reservation was not released after removal: %v", err)
+	}
+}
+
+func TestMempool_PendingOutputKeyReservationRespectsActivation(t *testing.T) {
+	pool := core.NewMempool(core.MempoolConfig{
+		MaxSize:                             10,
+		MaxBytes:                            1 << 20,
+		MaxTxSize:                           1_000_000,
+		BaseFeePerByte:                      1,
+		RingCTV4ActivationHeight:            100,
+		CurrentHeight:                       func() uint64 { return 0 },
+		OutputKeyUniquenessActivationHeight: 2,
+	}, silentLogger())
+	sample := makeTx(0, 999)
+	minFee := uint64(sample.Size())
+	first := makeTx(minFee, 1)
+	second := makeTx(minFee, 2)
+	second.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+
+	if err := pool.Add(first); err != nil {
+		t.Fatalf("add first transaction before activation: %v", err)
+	}
+	if err := pool.Add(second); err != nil {
+		t.Fatalf("pre-activation mempool policy changed: %v", err)
+	}
+}
+
+func TestMempool_ReconcilesPreActivationConflictsBeforeSelection(t *testing.T) {
+	height := uint64(0)
+	pool := core.NewMempool(core.MempoolConfig{
+		MaxSize:                             10,
+		MaxBytes:                            1 << 20,
+		MaxTxSize:                           1_000_000,
+		BaseFeePerByte:                      1,
+		RingCTV4ActivationHeight:            100,
+		CurrentHeight:                       func() uint64 { return height },
+		OutputKeyUniquenessActivationHeight: 2,
+	}, silentLogger())
+	sample := makeTx(0, 999)
+	minFee := uint64(sample.Size())
+	first := makeTx(minFee, 1)
+	second := makeTx(minFee, 2)
+	second.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+	if err := pool.Add(first); err != nil {
+		t.Fatalf("add first pre-activation transaction: %v", err)
+	}
+	if err := pool.Add(second); err != nil {
+		t.Fatalf("add second pre-activation transaction: %v", err)
+	}
+
+	height = 1
+	if removed := pool.ReconcileOutputKeyReservations(2); removed != 1 {
+		t.Fatalf("activation reconciliation removed %d conflicting transactions, want 1", removed)
+	}
+	if pool.Count() != 1 || len(pool.SelectTxs(10)) != 1 {
+		t.Fatalf("pool retained %d transactions after activation reconciliation, want exactly one", pool.Count())
+	}
+	replacement := makeTx(minFee, 3)
+	replacement.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+	if err := pool.Add(replacement); err == nil {
+		t.Fatal("reconciled output key was not reserved against new pending transactions")
+	}
+}
+
+func TestMempool_PendingOutputKeyReservationReleasedOnEviction(t *testing.T) {
+	pool := makeOutputKeyMempool(t, 1, time.Hour)
+	sample := makeTx(0, 999)
+	minFee := uint64(sample.Size())
+	first := makeTx(minFee, 1)
+	displacer := makeTx(minFee*10, 2)
+	replacement := makeTx(minFee*10, 3)
+	displacer.Outputs[0].OneTimePub[0] = 0xD1
+	replacement.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+
+	if err := pool.Add(first); err != nil {
+		t.Fatalf("add first transaction: %v", err)
+	}
+	if err := pool.Add(displacer); err != nil {
+		t.Fatalf("add capacity displacer: %v", err)
+	}
+	if _, ok := pool.Get(first.Hash()); ok {
+		t.Fatal("low-fee transaction was not evicted")
+	}
+	if err := pool.Add(replacement); err != nil {
+		t.Fatalf("evicted output key remained reserved: %v", err)
+	}
+}
+
+func TestMempool_PendingOutputKeyReservationReleasedOnBanAndTTL(t *testing.T) {
+	for _, mode := range []string{"ban", "ttl"} {
+		t.Run(mode, func(t *testing.T) {
+			ttl := time.Hour
+			if mode == "ttl" {
+				ttl = time.Nanosecond
+			}
+			pool := makeOutputKeyMempool(t, 10, ttl)
+			sample := makeTx(0, 999)
+			minFee := uint64(sample.Size())
+			first := makeTx(minFee, 1)
+			second := makeTx(minFee, 2)
+			second.Outputs[0].OneTimePub = first.Outputs[0].OneTimePub
+			if err := pool.Add(first); err != nil {
+				t.Fatalf("add first transaction: %v", err)
+			}
+			if mode == "ban" {
+				pool.BanTx(first.Hash())
+			} else {
+				time.Sleep(2 * time.Millisecond)
+				if removed := pool.Evict(); removed != 1 {
+					t.Fatalf("TTL eviction removed %d transactions, want 1", removed)
+				}
+			}
+			if err := pool.Add(second); err != nil {
+				t.Fatalf("reservation remained after %s: %v", mode, err)
+			}
+		})
+	}
+}
 
 // TestMempool_EvictLowestFeeOnCountCap verifies that when the mempool reaches
 // its MaxSize cap:
