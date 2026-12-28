@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -40,6 +41,9 @@ type MempoolConfig struct {
 	RingCTCLSAGActivationHeight         uint64
 	RingCTAmountBindingActivationHeight uint64
 	AVMActivationHeight                 uint64
+	// OutputKeyUniquenessActivationHeight mirrors the consensus hardening
+	// boundary so pending transactions cannot reserve colliding output keys.
+	OutputKeyUniquenessActivationHeight uint64
 	CurrentHeight                       func() uint64
 	// Network pins new LPoD deposit/top-up recipients to this node's address
 	// network. Empty is for isolated callers without a configured network.
@@ -100,6 +104,10 @@ type Mempool struct {
 	totalBytes int // running total of all entry sizes for RAM-cap enforcement
 	// Track key images to detect double-spend attempts before they reach a block.
 	keyImages map[crypto.KeyImage]crypto.Hash32 // ki → txHash
+	// pendingOutputKeys reserves one-time output keys across pending
+	// transactions when block-wide output uniqueness is active.
+	pendingOutputKeys    map[crypto.Point32]crypto.Hash32 // output pub → txHash
+	outputKeysReconciled bool
 	// stakeSenders prevents scripted validators from flooding the mempool with
 	// multiple stake transactions before any of them are confirmed.
 	// Maps hex(validatorPubKey) → txHash of the pending stake TX.
@@ -133,13 +141,14 @@ func NewMempool(cfg MempoolConfig, logger ...*slog.Logger) *Mempool {
 		l = slog.Default()
 	}
 	return &Mempool{
-		cfg:          cfg,
-		entries:      make(map[crypto.Hash32]*mempoolEntry),
-		keyImages:    make(map[crypto.KeyImage]crypto.Hash32),
-		stakeSenders: make(map[string]crypto.Hash32),
-		avmSigners:   make(map[[32]byte]crypto.Hash32),
-		bannedHashes: make(map[crypto.Hash32]time.Time),
-		log:          l,
+		cfg:               cfg,
+		entries:           make(map[crypto.Hash32]*mempoolEntry),
+		keyImages:         make(map[crypto.KeyImage]crypto.Hash32),
+		pendingOutputKeys: make(map[crypto.Point32]crypto.Hash32),
+		stakeSenders:      make(map[string]crypto.Hash32),
+		avmSigners:        make(map[[32]byte]crypto.Hash32),
+		bannedHashes:      make(map[crypto.Hash32]time.Time),
+		log:               l,
 	}
 }
 
@@ -346,6 +355,14 @@ func (m *Mempool) Add(tx Transaction) error {
 	if _, exists := m.entries[hash]; exists {
 		return fmt.Errorf("mempool: duplicate tx %x", hash[:8])
 	}
+	enforceOutputKeyUniqueness := m.cfg.OutputKeyUniquenessActivationHeight != 0 &&
+		(nextHeight >= m.cfg.OutputKeyUniquenessActivationHeight || m.outputKeysReconciled)
+	if enforceOutputKeyUniqueness {
+		m.reconcilePendingOutputKeysLocked()
+		if err := m.checkPendingOutputKeysLocked(tx, hash); err != nil {
+			return err
+		}
+	}
 
 	// Reject banned txes (e.g. those that failed block production due to an
 	// invalid ring sig after a snapshot repair / UTXO-set correction).
@@ -413,6 +430,9 @@ func (m *Mempool) Add(tx Transaction) error {
 	}
 	m.entries[hash] = entry
 	m.totalBytes += size
+	if enforceOutputKeyUniqueness {
+		m.reservePendingOutputKeysLocked(tx, hash)
+	}
 	// Note: privileged defaults to false for Add() — external callers.
 
 	for _, inp := range tx.Inputs {
@@ -447,6 +467,7 @@ func (m *Mempool) Remove(hash crypto.Hash32) {
 		for _, inp := range entry.Tx.Inputs {
 			delete(m.keyImages, inp.KeyImage)
 		}
+		m.releasePendingOutputKeysLocked(entry)
 		m.removeStakeSenderLocked(entry)
 		m.removeAVMSignerLocked(entry)
 		m.totalBytes -= entry.Size
@@ -593,6 +614,14 @@ func (m *Mempool) AddPrivileged(tx Transaction) error {
 	if _, exists := m.entries[hash]; exists {
 		return fmt.Errorf("mempool: duplicate tx %x", hash[:8])
 	}
+	enforceOutputKeyUniqueness := m.cfg.OutputKeyUniquenessActivationHeight != 0 &&
+		(nextHeight >= m.cfg.OutputKeyUniquenessActivationHeight || m.outputKeysReconciled)
+	if enforceOutputKeyUniqueness {
+		m.reconcilePendingOutputKeysLocked()
+		if err := m.checkPendingOutputKeysLocked(tx, hash); err != nil {
+			return err
+		}
+	}
 	if tx.IsAVM() {
 		signer := tx.AVM.Signer
 		if conflicting, pending := m.avmSigners[signer]; pending {
@@ -620,6 +649,9 @@ func (m *Mempool) AddPrivileged(tx Transaction) error {
 	}
 	m.entries[hash] = entry
 	m.totalBytes += size
+	if enforceOutputKeyUniqueness {
+		m.reservePendingOutputKeysLocked(tx, hash)
+	}
 	if tx.IsAVM() {
 		m.avmSigners[tx.AVM.Signer] = hash
 	}
@@ -704,6 +736,7 @@ func (m *Mempool) BanTx(hash crypto.Hash32) {
 		for _, inp := range entry.Tx.Inputs {
 			delete(m.keyImages, inp.KeyImage)
 		}
+		m.releasePendingOutputKeysLocked(entry)
 		m.removeStakeSenderLocked(entry)
 		m.removeAVMSignerLocked(entry)
 		m.totalBytes -= entry.Size
@@ -801,6 +834,7 @@ func (m *Mempool) Evict() int {
 			for _, inp := range e.Tx.Inputs {
 				delete(m.keyImages, inp.KeyImage)
 			}
+			m.releasePendingOutputKeysLocked(e)
 			m.removeStakeSenderLocked(e)
 			m.removeAVMSignerLocked(e)
 			m.totalBytes -= e.Size
@@ -836,6 +870,7 @@ func (m *Mempool) evictOldest() bool {
 	for _, inp := range oldest.Tx.Inputs {
 		delete(m.keyImages, inp.KeyImage)
 	}
+	m.releasePendingOutputKeysLocked(oldest)
 	m.removeStakeSenderLocked(oldest)
 	m.removeAVMSignerLocked(oldest)
 	m.totalBytes -= oldest.Size
@@ -845,6 +880,108 @@ func (m *Mempool) evictOldest() bool {
 	delete(m.entries, oldest.Hash)
 	m.evictionsTotal++
 	return true
+}
+
+func (m *Mempool) checkPendingOutputKeysLocked(tx Transaction, hash crypto.Hash32) error {
+	seen := make(map[crypto.Point32]struct{}, len(tx.Outputs))
+	for _, output := range tx.Outputs {
+		pub := output.OneTimePub
+		if pub == (crypto.Point32{}) {
+			continue
+		}
+		if _, duplicate := seen[pub]; duplicate {
+			return fmt.Errorf("mempool: duplicate output one-time public key within transaction")
+		}
+		seen[pub] = struct{}{}
+		if conflicting, exists := m.pendingOutputKeys[pub]; exists && conflicting != hash {
+			return fmt.Errorf("mempool: output one-time public key already reserved by pending tx %x",
+				conflicting[:8])
+		}
+	}
+	return nil
+}
+
+// ReconcileOutputKeyReservations removes conflicting transactions admitted
+// before output-key uniqueness activated. The proposer calls this before
+// selecting transactions, so a pre-fork pool cannot stall the first hardened
+// block.
+func (m *Mempool) ReconcileOutputKeyReservations(height uint64) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.OutputKeyUniquenessActivationHeight == 0 ||
+		height < m.cfg.OutputKeyUniquenessActivationHeight {
+		return 0
+	}
+	return m.reconcilePendingOutputKeysLocked()
+}
+
+func (m *Mempool) reconcilePendingOutputKeysLocked() int {
+	if m.outputKeysReconciled {
+		return 0
+	}
+	entries := make([]*mempoolEntry, 0, len(m.entries))
+	for _, entry := range m.entries {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		leftSize, rightSize := entries[i].Size, entries[j].Size
+		if leftSize <= 0 {
+			leftSize = 1
+		}
+		if rightSize <= 0 {
+			rightSize = 1
+		}
+		leftRate := entries[i].Tx.Fee / uint64(leftSize)
+		rightRate := entries[j].Tx.Fee / uint64(rightSize)
+		if leftRate != rightRate {
+			return leftRate > rightRate
+		}
+		return bytes.Compare(entries[i].Hash[:], entries[j].Hash[:]) < 0
+	})
+	m.pendingOutputKeys = make(map[crypto.Point32]crypto.Hash32)
+	removed := 0
+	for _, entry := range entries {
+		if err := m.checkPendingOutputKeysLocked(entry.Tx, entry.Hash); err != nil {
+			for _, input := range entry.Tx.Inputs {
+				delete(m.keyImages, input.KeyImage)
+			}
+			m.releasePendingOutputKeysLocked(entry)
+			m.removeStakeSenderLocked(entry)
+			m.removeAVMSignerLocked(entry)
+			m.totalBytes -= entry.Size
+			if m.totalBytes < 0 {
+				m.totalBytes = 0
+			}
+			delete(m.entries, entry.Hash)
+			m.evictionsTotal++
+			removed++
+			m.log.Warn("mempool: removed pending transaction conflicting with output-key activation",
+				"hash", fmt.Sprintf("%x", entry.Hash[:8]), "err", err)
+			continue
+		}
+		m.reservePendingOutputKeysLocked(entry.Tx, entry.Hash)
+	}
+	m.outputKeysReconciled = true
+	return removed
+}
+
+func (m *Mempool) reservePendingOutputKeysLocked(tx Transaction, hash crypto.Hash32) {
+	for _, output := range tx.Outputs {
+		if output.OneTimePub != (crypto.Point32{}) {
+			m.pendingOutputKeys[output.OneTimePub] = hash
+		}
+	}
+}
+
+func (m *Mempool) releasePendingOutputKeysLocked(entry *mempoolEntry) {
+	if entry == nil {
+		return
+	}
+	for _, output := range entry.Tx.Outputs {
+		if m.pendingOutputKeys[output.OneTimePub] == entry.Hash {
+			delete(m.pendingOutputKeys, output.OneTimePub)
+		}
+	}
 }
 
 // mempoolPath returns the canonical path for the persisted mempool file.
@@ -1058,6 +1195,7 @@ func (m *Mempool) evictLowestFeeRate() bool {
 	for _, inp := range cheapest.Tx.Inputs {
 		delete(m.keyImages, inp.KeyImage)
 	}
+	m.releasePendingOutputKeysLocked(cheapest)
 	m.removeStakeSenderLocked(cheapest)
 	m.removeAVMSignerLocked(cheapest)
 	m.totalBytes -= cheapest.Size

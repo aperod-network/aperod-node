@@ -2153,6 +2153,11 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 	if err := e.validateGuardianConfig(); err != nil {
 		return nil, err
 	}
+	// Pending transactions may have been admitted before output-key uniqueness
+	// activated. Reconcile them at the first candidate height where the
+	// block-wide rule applies, before selecting a set that could fail as a
+	// whole and stall production.
+	e.pool.ReconcileOutputKeyReservations(height)
 	raw := e.pool.SelectTxs(2000) // up to 2000 txs per block (verifier hard limit)
 	rewardActivation := e.rewardAuthorizationActivationHeight()
 	rewardAuthorizationActive := rewardActivation > 0 && height >= rewardActivation
@@ -2450,17 +2455,29 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 		BaseFee:      currentBaseFee,
 	}
 	if e.lpodActive(height) {
-		draft := &core.Block{Header: header, Txs: txs}
-		r, c, payments, err := e.prepareLPoD(draft, crypto.Address(e.cfg.RewardAddress))
-		if err != nil {
-			return nil, err
+		for {
+			draft := &core.Block{Header: header, Txs: txs}
+			r, c, payments, err := e.prepareLPoD(draft, crypto.Address(e.cfg.RewardAddress))
+			if err != nil {
+				return nil, err
+			}
+			payout, err := e.cfg.Store.PayoutLPoD(height, r, c, payments)
+			if err != nil {
+				return nil, err
+			}
+			// Payout keys are derived from public data, so a pending
+			// transaction can copy one. Drop it and recompute the settlement
+			// in this slot instead of failing the whole block.
+			kept, evicted := e.evictOutputKeyCollisions(payout, txs)
+			txs = kept
+			if evicted > 0 {
+				header.MerkleRoot = core.MerkleRoot(txs)
+				continue
+			}
+			txs = append([]core.Transaction{payout, core.LPoDCheckpointTx(c.Digest())}, txs...)
+			header.MerkleRoot = core.MerkleRoot(txs)
+			break
 		}
-		payout, err := e.cfg.Store.PayoutLPoD(height, r, c, payments)
-		if err != nil {
-			return nil, err
-		}
-		txs = append([]core.Transaction{payout, core.LPoDCheckpointTx(c.Digest())}, txs...)
-		header.MerkleRoot = core.MerkleRoot(txs)
 	}
 	if e.cfg.WitnessActivationHeight != 0 && height >= e.cfg.WitnessActivationHeight {
 		header.Version = core.WitnessHeaderVersion
@@ -2474,6 +2491,33 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 		)
 	}
 	return &core.Block{Header: header, Txs: txs}, nil
+}
+
+// evictOutputKeyCollisions bans and removes pending transactions that reuse a
+// one-time output key belonging to a protocol-generated transaction.
+func (e *Engine) evictOutputKeyCollisions(protocol core.Transaction, txs []core.Transaction) ([]core.Transaction, int) {
+	reserved := make(map[crypto.Point32]struct{}, len(protocol.Outputs))
+	for _, out := range protocol.Outputs {
+		reserved[out.OneTimePub] = struct{}{}
+	}
+	kept := make([]core.Transaction, 0, len(txs))
+	for _, tx := range txs {
+		collides := false
+		for _, out := range tx.Outputs {
+			if _, ok := reserved[out.OneTimePub]; ok {
+				collides = true
+				break
+			}
+		}
+		if collides {
+			hash := tx.Hash()
+			e.log.Warn("produceBlock: banning tx that reuses a protocol output key", "hash", hash)
+			e.pool.BanTx(hash)
+			continue
+		}
+		kept = append(kept, tx)
+	}
+	return kept, len(txs) - len(kept)
 }
 
 // validateSelfProducedBlock applies the same deterministic block-header,
