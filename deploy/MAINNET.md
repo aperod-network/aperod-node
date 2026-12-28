@@ -5,6 +5,20 @@ completed on the new OVH server. It is not yet a public install
 recipe: a signed chain anchor does not prove a compatible node release, peer
 access, or validator admission.
 
+## Signed public node release `v0.1.3` (2026-12-28) — security update
+
+Upgrade from `v0.1.2` and earlier: two conflicting pending transactions could
+stop block production until they expired.
+
+- Release: `https://github.com/aperod-network/aperod-node/releases/tag/v0.1.3`
+- Source: public `main` commit `6c95f50367e9c7a1a09301ddccac900b82a71a8c`
+- `aperod-node-linux-amd64`:
+  `bbadf6399b225b4da0e08443ee96c39530f821d91597da1ca2ba0b29902b7f94`
+- `aperod-node-v0.1.3-linux-amd64.tar.gz`:
+  `23e43f49f2ea6c8d7c202a12d105d2df5ca51788e95aacd723b9c6222bed12ed`
+- Signed with the same pinned key as `v0.1.2`:
+  `b7856ced0d054db115b3f547cb1e2c5cdc3ec87be3e2461e9d2d7f874c392f15`
+
 ## Signed public node release `v0.1.2` (2026-12-13)
 
 A signed, reproducible Linux `amd64` binary release is published at
