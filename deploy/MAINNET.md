@@ -7,6 +7,17 @@ access, or validator admission.
 
 ## Signed public node release `v0.1.3` (2026-12-28) — security update
 
+> **Trust warning: the new `v0.1.3` release key is not yet authenticated.**
+> The `v0.1.3` signature verifies under the new key below, but the previously
+> published key `b7856ced…` has signed neither this release nor the rotation.
+> Treat the new fingerprint as informational only. Do not accept the `v0.1.3`
+> binaries on the strength of that signature until either `v0.1.3` `SHA256SUMS`
+> is also signed by `b7856ced…`, or a rotation statement signed by `b7856ced…`
+> is published and verified through a separate channel. `v0.1.2` is still
+> verifiable with the old key but is affected by the issue described below. The
+> fix is in source commit `c26e39ee778b4283558e4d23a4de601b51a40b27`, which can
+> be reviewed and built from source.
+
 Upgrade from `v0.1.2` and earlier: two conflicting pending transactions could
 stop block production until they expired.
 
