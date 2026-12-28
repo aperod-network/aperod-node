@@ -1381,6 +1381,7 @@ func run() error {
 	mempoolCfg.RingCTCLSAGActivationHeight = cfg.Consensus.RingCTCLSAGActivationHeight
 	mempoolCfg.RingCTAmountBindingActivationHeight = cfg.Consensus.RingCTAmountBindingActivationHeight
 	mempoolCfg.AVMActivationHeight = cfg.Consensus.AVMActivationHeight
+	mempoolCfg.OutputKeyUniquenessActivationHeight = cfg.Consensus.SecurityHardeningActivationHeight
 	mempoolCfg.CurrentHeight = chain.Height
 	if cfg.Consensus.AVMActivationHeight != 0 {
 		avmStateStore := avm.LevelStore{DB: db}
