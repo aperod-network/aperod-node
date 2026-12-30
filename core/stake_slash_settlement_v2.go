@@ -411,7 +411,10 @@ func (r *ValidatorRegistry) BuildStakeSlashCorrelationSettlementTxsV2(
 	} else if exposure != record.ExposureNAPR-record.TotalBurnNAPR {
 		return nil, fmt.Errorf("stake slash correlation v2 builder: offense collateral remainder mismatch")
 	}
-	batchCount := uint32((len(cuts) + MaxSlashSettlementBatchLots - 1) / MaxSlashSettlementBatchLots)
+	batchCount, err := settlementBatchCount(len(cuts))
+	if err != nil {
+		return nil, fmt.Errorf("stake slash correlation v2 builder: %w", err)
+	}
 	txs := make([]Transaction, 0, batchCount)
 	for batchIndex := uint32(0); batchIndex < batchCount; batchIndex++ {
 		startIndex := int(batchIndex) * MaxSlashSettlementBatchLots
@@ -801,7 +804,10 @@ func (r *ValidatorRegistry) validateStakeSlashCorrelationSettlementV2(
 			return StakeSlashSettlementPayloadV2{}, nil, err
 		}
 	}
-	batchCount := uint32((len(cuts) + MaxSlashSettlementBatchLots - 1) / MaxSlashSettlementBatchLots)
+	batchCount, err := settlementBatchCount(len(cuts))
+	if err != nil {
+		return fail("correlation batch count exceeds the wire range")
+	}
 	if batchCount == 0 || payload.BatchCount != batchCount {
 		return fail("correlation batch count mismatch")
 	}

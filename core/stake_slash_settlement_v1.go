@@ -26,6 +26,20 @@ const (
 	stakeSlashSettlementLotSizeV1    = 32 + 4
 )
 
+func settlementBatchCount(cutCount int) (uint32, error) {
+	if cutCount < 0 {
+		return 0, fmt.Errorf("settlement batch count: negative cut count")
+	}
+	batches := cutCount / MaxSlashSettlementBatchLots
+	if cutCount%MaxSlashSettlementBatchLots != 0 {
+		batches++
+	}
+	if uint64(batches) > uint64(^uint32(0)) { // #nosec G115 -- cutCount is nonnegative and division preserves that bound.
+		return 0, fmt.Errorf("settlement batch count exceeds the wire range")
+	}
+	return uint32(batches), nil // #nosec G115 -- batches was checked against MaxUint32 immediately above.
+}
+
 // StakeSlashSettlementPayloadV1 is the canonical wire payload for one batch of
 // a 10% collateral slash settlement transaction.
 type StakeSlashSettlementPayloadV1 struct {

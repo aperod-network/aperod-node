@@ -310,7 +310,10 @@ func (r *ValidatorRegistry) BuildValidatorInactivitySettlementTxs(height uint64)
 		if err != nil || plannedExposure != exposure {
 			return nil, fmt.Errorf("inactivity settlement builder: cannot allocate exact penalty")
 		}
-		batchCount := uint32((len(cuts) + MaxSlashSettlementBatchLots - 1) / MaxSlashSettlementBatchLots)
+		batchCount, err := settlementBatchCount(len(cuts))
+		if err != nil || batchCount > MaxValidatorInactivitySettlementBatches {
+			return nil, fmt.Errorf("inactivity settlement builder: collateral exceeds the bounded batch limit")
+		}
 		for batchIndex := uint32(0); batchIndex < batchCount; batchIndex++ {
 			start := int(batchIndex) * MaxSlashSettlementBatchLots
 			end := start + MaxSlashSettlementBatchLots
@@ -573,8 +576,8 @@ func (r *ValidatorRegistry) validateValidatorInactivitySettlement(
 	if err != nil || plannedExposure != exposure {
 		return fail("cannot allocate exact inactivity penalty")
 	}
-	batchCount := uint32((len(cuts) + MaxSlashSettlementBatchLots - 1) / MaxSlashSettlementBatchLots)
-	if batchCount > MaxValidatorInactivitySettlementBatches {
+	batchCount, err := settlementBatchCount(len(cuts))
+	if err != nil || batchCount > MaxValidatorInactivitySettlementBatches {
 		return fail("retained collateral exceeds the bounded batch limit")
 	}
 	if payload.BatchCount != batchCount {

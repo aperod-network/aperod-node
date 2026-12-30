@@ -518,3 +518,26 @@ func TestStakeSlashSettlementRejectsTamperedOutputAndInvalidProof(t *testing.T) 
 		t.Fatal("invalid block signature in slash proof was accepted")
 	}
 }
+
+func TestSettlementBatchCountUsesCeilingAndRejectsNegativeInput(t *testing.T) {
+	tests := []struct {
+		cuts int
+		want uint32
+	}{
+		{cuts: 0, want: 0},
+		{cuts: 1, want: 1},
+		{cuts: MaxSlashSettlementBatchLots, want: 1},
+		{cuts: MaxSlashSettlementBatchLots + 1, want: 2},
+		{cuts: MaxSlashSettlementBatchLots * 4, want: 4},
+	}
+	for _, test := range tests {
+		got, err := settlementBatchCount(test.cuts)
+		if err != nil || got != test.want {
+			t.Fatalf("settlementBatchCount(%d) = %d, %v; want %d, nil",
+				test.cuts, got, err, test.want)
+		}
+	}
+	if _, err := settlementBatchCount(-1); err == nil {
+		t.Fatal("negative cut count was accepted")
+	}
+}

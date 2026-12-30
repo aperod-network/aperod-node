@@ -158,7 +158,10 @@ func (w *slashStateSectionHashWriter) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("slash state checkpoint: state section exceeds declared length")
 	}
 	n, err := w.hash.Write(p)
-	w.remaining -= uint64(n)
+	if n < 0 || n > len(p) {
+		return 0, fmt.Errorf("slash state checkpoint: digest writer returned an invalid byte count")
+	}
+	w.remaining -= uint64(n) // #nosec G115 -- n is checked nonnegative and bounded by p, which is bounded by remaining.
 	return n, err
 }
 
@@ -174,7 +177,7 @@ func ComputeSlashStateRoot(sections []SlashStateSection) (crypto.Hash32, error) 
 		if section.Name != required || section.Digest == (crypto.Hash32{}) {
 			return crypto.Hash32{}, fmt.Errorf("slash state checkpoint: missing, malformed, or non-canonical section %q", required)
 		}
-		encoded = append(encoded, byte(len(section.Name)))
+		encoded = append(encoded, byte(len(section.Name))) // #nosec G115 -- section.Name equals the fixed schema name above.
 		encoded = append(encoded, section.Name...)
 		encoded = append(encoded, section.Digest[:]...)
 	}
@@ -291,14 +294,14 @@ func (checkpoint SlashStateCheckpoint) MarshalBinary() ([]byte, error) {
 	encoded = append(encoded, u64[:]...)
 	encoded = append(encoded, checkpoint.BlockHash[:]...)
 	encoded = append(encoded, checkpoint.StateRoot[:]...)
-	encoded = append(encoded, byte(len(checkpoint.Sections)))
+	encoded = append(encoded, byte(len(checkpoint.Sections))) // #nosec G115 -- checkpoint shape fixes the section count to the 14-entry schema.
 	for _, section := range checkpoint.Sections {
-		encoded = append(encoded, byte(len(section.Name)))
+		encoded = append(encoded, byte(len(section.Name))) // #nosec G115 -- checkpoint shape restricts names to fixed schema strings.
 		encoded = append(encoded, section.Name...)
 		encoded = append(encoded, section.Digest[:]...)
 	}
 	var u16 [2]byte
-	binary.BigEndian.PutUint16(u16[:], uint16(len(checkpoint.Attestations)))
+	binary.BigEndian.PutUint16(u16[:], uint16(len(checkpoint.Attestations))) // #nosec G115 -- checkpoint shape caps signers at 512.
 	encoded = append(encoded, u16[:]...)
 	for _, attestation := range checkpoint.Attestations {
 		encoded = append(encoded, attestation.Validator...)
@@ -403,7 +406,7 @@ func slashStateCommitteeRoot(committee []crypto.ValidatorPubKey, thresholdPPM ui
 	}
 	encoded := make([]byte, 0, len(committee)*32+6)
 	var count [2]byte
-	binary.BigEndian.PutUint16(count[:], uint16(len(committee)))
+	binary.BigEndian.PutUint16(count[:], uint16(len(committee))) // #nosec G115 -- committee length is capped at 512 above.
 	encoded = append(encoded, count[:]...)
 	var threshold [4]byte
 	binary.BigEndian.PutUint32(threshold[:], thresholdPPM)
