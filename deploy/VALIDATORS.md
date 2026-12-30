@@ -188,11 +188,28 @@ send funds.
 | Pool-phase block reward | **300,000,000 nAPRO (3 APRO)** |
 | Tail emission | **1 APRO** (100,000,000 nAPRO) per block |
 
-## Double-sign penalty
+## Mainnet penalty status
 
-The source specifies a penalty of **10 % of total stake** burned immediately.
-This is a source-level value, not proof that the rule is active at the current
-Mainnet height.
+**Monetary V2 penalties are not active on Mainnet yet.** Header-level conflict
+detection does not authorize a stake debit. Do not treat detection, warnings,
+or a validator's score as proof that collateral was burned.
+
+The planned, coordinated V2 rules are:
+
+| Rule | Planned behavior |
+|---|---|
+| Slashable evidence | Authenticated, conflicting full block proposals from the same genesis, validator, height, round, and parent; finality-vote conflicts are excluded |
+| Immediate base penalty | Burn **1/4096** of offense-era retained collateral and force the validator to exit |
+| Correlation penalty | Determine the additional correlation penalty after **5,184 epochs** (~18 days); cap exposure at collateral retained at the offense |
+| Collateral hold | Hold the remaining collateral for **10,368 epochs** (~36 days) |
+| Missed votes | No direct monetary debit; inactivity leak begins only after more than four epochs without finality |
+| Missed proposer block | No proposer reward for that block |
+
+Before activation, both full candidate branches must be replayed from the
+quorum-authenticated checkpoint at activation height minus one, using isolated
+state and the exact historical committee. A source build, a header proof, or a
+checkpoint file alone does not satisfy that requirement. Burned collateral has
+no operator or validator recipient.
 
 Validator capacity is unrelated to the 10-billion APRO nominal supply.
 Consensus activation heights must come from one reviewed Mainnet release and

@@ -1,5 +1,3 @@
-> **Mainnet onboarding:** A verified self-service mainnet bootstrap release is not yet published. The current `install-validator.sh` must not be used as a mainnet installer. Read [the mainnet guide](MAINNET.md) before installing or funding a new validator. Source-build and CI success alone do not prove compatibility with the live chain.
-
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/aperod-network/aperod-node/main/.github/images/og.png" alt="Aperod APRO — privacy-first Layer-1 network" width="1280" />
@@ -575,7 +573,7 @@ go tool pprof http://127.0.0.1:8546/debug/pprof/profile?seconds=30
 - **RPC (port 8545) binds to `127.0.0.1` by default** — never expose externally without a firewall
 - **pprof (port 8546) disabled by default** — enable only for active diagnosis, loopback only
 - **Consensus key stored with `chmod 600`** — readable only by the `aperod` system user
-- **Double-sign detection** — conflicting signatures are detected; the current source does not implement the documented 10% stake debit, so slashing must not be treated as enforced
+- **Validator penalties** — monetary V2 penalties are not active on Mainnet yet; header-level conflict detection alone does not establish a collateral debit. See [the validator rules](VALIDATORS.md) for the planned evidence and schedule.
 - **View key sharing** — share your view key for read-only auditing without granting spending ability
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
