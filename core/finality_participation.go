@@ -103,7 +103,7 @@ func EncodeFinalityParticipationReceipt(r FinalityParticipationReceipt) ([]byte,
 	if err := validateFinalityParticipationReceipt(r); err != nil {
 		return nil, err
 	}
-	out := make([]byte, finalityParticipationHeader+len(r.Committee)*32+len(r.Votes)*finalityParticipationVoteLen)
+	out := make([]byte, finalityParticipationHeader)
 	copy(out[:4], finalityParticipationMagic)
 	out[4] = finalityParticipationVersion
 	binary.BigEndian.PutUint64(out[5:13], r.Height)
@@ -112,20 +112,15 @@ func EncodeFinalityParticipationReceipt(r FinalityParticipationReceipt) ([]byte,
 	if r.Finalized {
 		out[49] = 1
 	}
-	binary.BigEndian.PutUint16(out[50:52], uint16(len(r.Committee)))
-	binary.BigEndian.PutUint16(out[52:54], uint16(len(r.Votes)))
-	offset := finalityParticipationHeader
+	binary.BigEndian.PutUint16(out[50:52], uint16(len(r.Committee))) // #nosec G115 -- validated receipt counts are capped at 512.
+	binary.BigEndian.PutUint16(out[52:54], uint16(len(r.Votes)))     // #nosec G115 -- validated receipt counts are capped at 512.
 	for _, validator := range r.Committee {
-		copy(out[offset:offset+32], validator)
-		offset += 32
+		out = append(out, validator...)
 	}
 	for _, vote := range r.Votes {
-		copy(out[offset:offset+32], vote.Validator)
-		offset += 32
-		out[offset] = vote.VoteVersion
-		offset++
-		copy(out[offset:offset+64], vote.Signature)
-		offset += 64
+		out = append(out, vote.Validator...)
+		out = append(out, vote.VoteVersion)
+		out = append(out, vote.Signature...)
 	}
 	return out, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -446,10 +447,16 @@ func syncCheckpointArchiveDir(path string) error {
 	if err != nil {
 		return fmt.Errorf("slash checkpoint archive: open directory for sync: %w", err)
 	}
-	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("slash checkpoint archive: sync directory: %w", err)
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if closeErr != nil && syncErr != nil {
+		syncErr = errors.Join(syncErr, closeErr)
 	}
+	if syncErr != nil {
+		return fmt.Errorf("slash checkpoint archive: sync directory: %w", syncErr)
+	}
+	// A successful directory Sync is the durability boundary. Do not turn a
+	// later descriptor-close error into a failed save that removes the durable archive.
 	return nil
 }
 

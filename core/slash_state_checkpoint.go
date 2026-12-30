@@ -89,15 +89,18 @@ func SlashStateSectionDigestFromReader(name string, stateLength uint64, canonica
 	if canonicalState == nil {
 		return crypto.Hash32{}, fmt.Errorf("slash state checkpoint: state section reader is required")
 	}
+	if stateLength > uint64(1<<63-1) {
+		return crypto.Hash32{}, fmt.Errorf("slash state checkpoint: state section length exceeds supported range")
+	}
 	digestWriter, finish, err := NewSlashStateSectionDigestWriter(name, stateLength)
 	if err != nil {
 		return crypto.Hash32{}, err
 	}
-	written, err := io.CopyN(digestWriter, canonicalState, int64(stateLength))
+	written, err := io.CopyN(digestWriter, canonicalState, int64(stateLength)) // #nosec G115 -- stateLength is bounded to MaxInt64 immediately above.
 	if err != nil {
 		return crypto.Hash32{}, fmt.Errorf("slash state checkpoint: incomplete state section %q: %w", name, err)
 	}
-	if uint64(written) != stateLength {
+	if written < 0 || uint64(written) != stateLength { // #nosec G115 -- reject negative CopyN counts before converting to uint64.
 		return crypto.Hash32{}, fmt.Errorf("slash state checkpoint: incomplete state section %q", name)
 	}
 	var extra [1]byte
@@ -129,7 +132,7 @@ func NewSlashStateSectionDigestWriter(
 	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(slashStateSectionDomain))
-	_, _ = h.Write([]byte{byte(len(name))})
+	_, _ = h.Write([]byte{byte(len(name))}) // #nosec G115 -- the section name length is checked to fit in one byte above.
 	_, _ = h.Write([]byte(name))
 	var length [8]byte
 	binary.BigEndian.PutUint64(length[:], stateLength)

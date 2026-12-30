@@ -4,7 +4,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -52,13 +54,54 @@ func peakRSSMB() uint64 {
 	return 0
 }
 
+func writeSlashRehearsalReport(root *os.Root, raw []byte) error {
+	if root == nil {
+		return fmt.Errorf("slash rehearsal: report root is required")
+	}
+	file, err := root.OpenFile("report.json", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("slash rehearsal: open report: %w", err)
+	}
+	written, writeErr := file.Write(raw)
+	if writeErr == nil && written != len(raw) {
+		writeErr = io.ErrShortWrite
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("slash rehearsal: write report: %w", errors.Join(writeErr, closeErr))
+	}
+	if closeErr != nil {
+		return fmt.Errorf("slash rehearsal: close report: %w", closeErr)
+	}
+	return nil
+}
+
+func slashRehearsalTargetValid(exportHeight, target uint64) bool {
+	return exportHeight < ^uint64(0) && target > exportHeight+1
+}
+
 func runSlashRehearsal(
 	dir string, engine *consensus.Engine, db *store.DB, stakeKeyImageV4 uint64,
 	extra []byte, extraHeights []uint64, verifier func(*core.TxVerifier) error, log *slog.Logger,
-) error {
+) (runErr error) {
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("slash rehearsal: resolve output directory: %w", err)
+	}
+	dir = absoluteDir
+	// #nosec G703 -- this offline rehearsal output root is explicitly selected by the local operator; it is not derived from network input.
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("slash rehearsal: directory must be new: %w", err)
 	}
+	reportRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("slash rehearsal: open output root: %w", err)
+	}
+	defer func() {
+		if closeErr := reportRoot.Close(); closeErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("slash rehearsal: close output root: %w", closeErr))
+		}
+	}()
 	var steps []slashRehearsalStep
 	started := time.Now()
 	record := func(step slashRehearsalStep) error {
@@ -71,7 +114,7 @@ func runSlashRehearsal(
 			return err
 		}
 		started = time.Now()
-		return os.WriteFile(filepath.Join(dir, "report.json"), raw, 0o600)
+		return writeSlashRehearsalReport(reportRoot, raw)
 	}
 	describe := func(name string, export *store.SlashStateExport) (slashRehearsalStep, error) {
 		root, err := core.ComputeSlashStateRoot(export.Sections)
@@ -122,7 +165,7 @@ func runSlashRehearsal(
 	}
 
 	target, err := strconv.ParseUint(os.Getenv(envSlashRehearsalTarget), 10, 64)
-	if err != nil || target <= export.Height+1 {
+	if err != nil || !slashRehearsalTargetValid(export.Height, target) {
 		return fmt.Errorf("slash rehearsal: target height must be above the export")
 	}
 	source, err := store.OpenReadOnly(sourcePath)

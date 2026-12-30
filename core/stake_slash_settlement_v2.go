@@ -132,19 +132,21 @@ func EncodeStakeSlashSettlementExtraV2(p StakeSlashSettlementPayloadV2) ([]byte,
 		return nil, fmt.Errorf("stake slash settlement v2: %w", err)
 	}
 	const correlationSnapshotSize = 5 * 8
-	out := make([]byte, 6+len(fields)-5+correlationSnapshotSize)
+	out := make([]byte, 6)
 	copy(out[:4], stakeSlashSettlementMagicV2)
 	out[4] = stakeSlashSettlementVersionV2
 	out[5] = p.Stage
-	copy(out[6:], fields[5:])
-	pos := len(out) - correlationSnapshotSize
+	out = append(out, fields[5:]...)
+	var correlationSnapshot [correlationSnapshotSize]byte
+	pos := 0
 	for _, value := range []uint64{
 		p.CorrelationWindowStartHeight, p.CorrelationWindowEndHeight,
 		p.TotalSlashedNAPR, p.TotalActiveNAPR, p.CorrelationPenaltyNAPR,
 	} {
-		binary.BigEndian.PutUint64(out[pos:pos+8], value)
+		binary.BigEndian.PutUint64(correlationSnapshot[pos:pos+8], value)
 		pos += 8
 	}
+	out = append(out, correlationSnapshot[:]...)
 	return out, nil
 }
 
@@ -162,10 +164,10 @@ func DecodeStakeSlashSettlementExtraV2(raw []byte) (StakeSlashSettlementPayloadV
 	if len(raw) < 6+correlationSnapshotSize {
 		return StakeSlashSettlementPayloadV2{}, fmt.Errorf("stake slash settlement v2: truncated correlation snapshot")
 	}
-	v1raw := make([]byte, 5+len(raw)-6-correlationSnapshotSize)
+	v1raw := make([]byte, 5)
 	copy(v1raw[:4], stakeSlashSettlementMagicV1)
 	v1raw[4] = stakeSlashSettlementVersionV1
-	copy(v1raw[5:], raw[6:len(raw)-correlationSnapshotSize])
+	v1raw = append(v1raw, raw[6:len(raw)-correlationSnapshotSize]...)
 	fields, err := DecodeStakeSlashSettlementExtraV1(v1raw)
 	if err != nil {
 		return StakeSlashSettlementPayloadV2{}, fmt.Errorf("stake slash settlement v2: %w", err)

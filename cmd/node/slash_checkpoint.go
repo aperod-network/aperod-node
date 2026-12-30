@@ -81,7 +81,9 @@ func runAssembleSlashCheckpoint(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stdout, "slash checkpoint archive: height=%d block=%x state_root=%x signatures=%d\n",
-		checkpoint.Height, checkpoint.BlockHash, checkpoint.StateRoot, len(checkpoint.Attestations))
+	if _, err := fmt.Fprintf(os.Stdout, "slash checkpoint archive: height=%d block=%x state_root=%x signatures=%d\n",
+		checkpoint.Height, checkpoint.BlockHash, checkpoint.StateRoot, len(checkpoint.Attestations)); err != nil {
+		return fmt.Errorf("write slash checkpoint summary: %w", err)
+	}
 	return nil
 }
