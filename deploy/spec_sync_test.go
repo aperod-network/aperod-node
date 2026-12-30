@@ -79,7 +79,9 @@ func assertMatch(t *testing.T, label string, got, want int64) {
 //   - core.EpochLength          Blocks per epoch
 //   - core.ChurnLimit           New validators admitted per epoch
 //   - core.UnbondingBlocks      Unbonding cooldown in blocks
-//   - core.SlashPercent         Double-sign slash percentage
+//   - core.ValidatorSlashingBasePenaltyQuotient  Planned V2 base penalty denominator
+//   - core.ValidatorSlashingCorrelationDelayEpochs  Planned V2 correlation delay
+//   - core.ValidatorSlashingWithdrawalDelayEpochs  Planned V2 collateral hold
 //   - consensus.AuthorizedBlockRewardNAPR  Current authorized base reward
 //   - consensus.HalvingIntervalBlocks   Halving cadence in blocks
 func TestSpecMatchesProtocolConstants(t *testing.T) {
@@ -132,15 +134,19 @@ func TestSpecMatchesProtocolConstants(t *testing.T) {
 		fmt.Sprintf("UnbondingBlocks (core=%d, md=%d)", core.UnbondingBlocks, mdUnbond),
 		int64(core.UnbondingBlocks), mdUnbond)
 
-	// ── 6. SlashPercent (double-sign) ────────────────────────────────────────
-	// VALIDATORS.md (Double-Sign section):
-	//   "| Stake penalty | **10 % of total stake** burned immediately |"
-	mdSlash := extractInt(t, spec,
-		`\*\*([\d]+)\s*%\s*of total stake\*\*\s*burned immediately`,
-		"SlashPercent (double-sign)")
-	assertMatch(t,
-		fmt.Sprintf("SlashPercent (core=%d, md=%d)", core.SlashPercent, mdSlash),
-		int64(core.SlashPercent), mdSlash)
+	// ── 6. Planned V2 penalty parameters ──────────────────────────────────────
+	mdBaseDenominator := extractInt(t, spec, `Immediate base penalty\s*\|\s*Burn\s*\*\*1/([\d,]+)\*\*`,
+		"V2 base penalty denominator")
+	assertMatch(t, "V2 base penalty denominator",
+		int64(core.ValidatorSlashingBasePenaltyQuotient), mdBaseDenominator)
+	mdCorrelationEpochs := extractInt(t, spec, `Correlation penalty\s*\|\s*Determine.*?\*\*([\d,]+) epochs\*\*`,
+		"V2 correlation delay")
+	assertMatch(t, "V2 correlation delay",
+		int64(core.ValidatorSlashingCorrelationDelayEpochs), mdCorrelationEpochs)
+	mdCollateralHoldEpochs := extractInt(t, spec, `Collateral hold\s*\|\s*Hold.*?\*\*([\d,]+) epochs\*\*`,
+		"V2 collateral hold")
+	assertMatch(t, "V2 collateral hold",
+		int64(core.ValidatorSlashingWithdrawalDelayEpochs), mdCollateralHoldEpochs)
 
 	// ── 7. Pool-phase reward in nAPRO ────────────────────────────────────────
 	mdRewardNAPR := extractInt(t, spec,

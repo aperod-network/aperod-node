@@ -147,6 +147,45 @@ func ResolveWitnessActivationHeight(network Network, requested uint64) (uint64, 
 	return requested, nil
 }
 
+// validateLegacySlashSettlementActivation rejects the retired fixed-10%
+// transaction on every configured network. The selected rule requires a
+// distinct versioned base-plus-correlation settlement; legacy behavior remains
+// available only to explicit unit tests, never to a running node.
+func validateLegacySlashSettlementActivation(_ Network, activation uint64) error {
+	if activation != 0 {
+		return fmt.Errorf(
+			"stake_slash_settlement_v1 is retired; fixed 10%% settlement must remain disabled",
+		)
+	}
+	return nil
+}
+
+// validateMainnetPenaltyActivations keeps unapproved validator-penalty forks
+// disabled on every Mainnet node. A local YAML height is not a coordinated
+// consensus release; these values can be enabled only with a future pinned
+// Mainnet schedule and compatible migration artifacts.
+func validateMainnetPenaltyActivations(
+	network Network,
+	stakeKeyImage, collateralMigration, validatorPenalty uint64,
+) error {
+	if network != Mainnet {
+		return nil
+	}
+	for _, activation := range []struct {
+		name   string
+		height uint64
+	}{
+		{"stake_key_image_v4_activation_height", stakeKeyImage},
+		{"stake_collateral_migration_v1_activation_height", collateralMigration},
+		{"validator_penalty_v2_activation_height", validatorPenalty},
+	} {
+		if activation.height != 0 {
+			return fmt.Errorf("mainnet %s must remain disabled until a coordinated release", activation.name)
+		}
+	}
+	return nil
+}
+
 // WitnessValidationHeight disallows unilateral Mainnet header-format changes.
 func (c *Config) WitnessValidationHeight() uint64 {
 	if c.Network == Mainnet {
@@ -628,10 +667,17 @@ type ConsensusConfig struct {
 	// retained-collateral recovery metadata. Zero keeps migration transactions
 	// disabled; monetary slash settlement is a separate protocol transition.
 	StakeCollateralMigrationV1ActivationHeight uint64 `yaml:"stake_collateral_migration_v1_activation_height"`
-	// StakeSlashSettlementV1ActivationHeight enables canonical batched 10%
-	// collateral slash settlement (TxVersionStakeSlashSettlement = 17). Zero
-	// keeps monetary slash settlement disabled until coordinated activation.
+	// Deprecated legacy gate for the fixed 10% transaction. It must remain zero
+	// on every running node; the selected Ethereum-style model needs a new wire
+	// version and independent coordinated activation.
 	StakeSlashSettlementV1ActivationHeight uint64 `yaml:"stake_slash_settlement_v1_activation_height"`
+	// ValidatorPenaltyV2ActivationHeight enables canonical participation
+	// receipts and inactivity-score accounting. Zero keeps them off.
+	ValidatorPenaltyV2ActivationHeight uint64 `yaml:"validator_penalty_v2_activation_height"`
+	// StakeSlashSettlementV2ActivationHeight independently gates monetary
+	// double-block penalties. A trusted historical proof verifier is required
+	// by consensus before a nonzero value can start.
+	StakeSlashSettlementV2ActivationHeight uint64 `yaml:"stake_slash_settlement_v2_activation_height"`
 	// ViewChangeActivationHeight enables BFT round-change certificates with
 	// prepared-lock safety enforcement. Zero keeps view-change disabled.
 	ViewChangeActivationHeight uint64 `yaml:"view_change_activation_height"`
@@ -1073,6 +1119,19 @@ func (c *Config) Validate() error {
 	if c.Consensus.StakeCollateralMigrationV1ActivationHeight > 0 && c.Consensus.LPoDMigrationFile == "" {
 		return fmt.Errorf("stake_collateral_migration_v1_activation_height requires a canonical LPoD migration")
 	}
+	if err := validateMainnetPenaltyActivations(
+		c.Network,
+		c.Consensus.StakeKeyImageV4ActivationHeight,
+		c.Consensus.StakeCollateralMigrationV1ActivationHeight,
+		c.Consensus.ValidatorPenaltyV2ActivationHeight,
+	); err != nil {
+		return err
+	}
+	if err := validateLegacySlashSettlementActivation(
+		c.Network, c.Consensus.StakeSlashSettlementV1ActivationHeight,
+	); err != nil {
+		return err
+	}
 	if c.Consensus.StakeSlashSettlementV1ActivationHeight > 0 {
 		if c.Consensus.LPoDMigrationFile == "" {
 			return fmt.Errorf("stake_slash_settlement_v1_activation_height requires a canonical LPoD migration")
@@ -1080,6 +1139,36 @@ func (c *Config) Validate() error {
 		if c.Consensus.StakeCollateralMigrationV1ActivationHeight == 0 ||
 			c.Consensus.StakeSlashSettlementV1ActivationHeight < c.Consensus.StakeCollateralMigrationV1ActivationHeight {
 			return fmt.Errorf("stake_slash_settlement_v1_activation_height requires non-later stake_collateral_migration_v1_activation_height")
+		}
+	}
+	if c.Consensus.ValidatorPenaltyV2ActivationHeight > uint64(1<<63-1) {
+		return fmt.Errorf("validator_penalty_v2_activation_height exceeds the supported maximum")
+	}
+	if c.Consensus.ValidatorPenaltyV2ActivationHeight > 0 {
+		if c.Consensus.ValidatorPenaltyV2ActivationHeight%100 != 0 {
+			return fmt.Errorf("validator_penalty_v2_activation_height must be an epoch boundary")
+		}
+		if c.Consensus.LPoDMigrationFile == "" {
+			return fmt.Errorf("validator_penalty_v2_activation_height requires a canonical LPoD migration")
+		}
+		if c.Consensus.StakeCollateralMigrationV1ActivationHeight == 0 ||
+			c.Consensus.ValidatorPenaltyV2ActivationHeight < c.Consensus.StakeCollateralMigrationV1ActivationHeight {
+			return fmt.Errorf("validator_penalty_v2_activation_height requires non-later stake_collateral_migration_v1_activation_height")
+		}
+	}
+	if c.Consensus.StakeSlashSettlementV2ActivationHeight > uint64(1<<63-1) {
+		return fmt.Errorf("stake_slash_settlement_v2_activation_height exceeds the supported maximum")
+	}
+	if c.Consensus.StakeSlashSettlementV2ActivationHeight > 0 {
+		if c.Consensus.StakeSlashSettlementV2ActivationHeight%100 != 0 {
+			return fmt.Errorf("stake_slash_settlement_v2_activation_height must be an epoch boundary")
+		}
+		if c.Consensus.LPoDMigrationFile == "" {
+			return fmt.Errorf("stake_slash_settlement_v2_activation_height requires a canonical LPoD migration")
+		}
+		if c.Consensus.StakeCollateralMigrationV1ActivationHeight == 0 ||
+			c.Consensus.StakeSlashSettlementV2ActivationHeight < c.Consensus.StakeCollateralMigrationV1ActivationHeight {
+			return fmt.Errorf("stake_slash_settlement_v2_activation_height requires non-later stake_collateral_migration_v1_activation_height")
 		}
 	}
 	if c.Consensus.LPoDValidatorDailyUpgradeHeight > 0 &&

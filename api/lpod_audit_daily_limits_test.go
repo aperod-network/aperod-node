@@ -2,8 +2,8 @@ package api
 
 import "testing"
 
-func TestDailyAuditBlockLimitRemainsFortyThousand(t *testing.T) {
-	if lpodDailyMaxBlocks != 40_000 {
-		t.Fatalf("daily audit block limit = %d, want 40000", lpodDailyMaxBlocks)
+func TestDailyAuditBlockLimitRemainsOneHundredThousand(t *testing.T) {
+	if lpodDailyMaxBlocks != 100_000 {
+		t.Fatalf("daily audit block limit = %d, want 100000", lpodDailyMaxBlocks)
 	}
 }

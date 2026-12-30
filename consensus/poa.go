@@ -59,6 +59,9 @@ type Config struct {
 	LPoDValidatorDailyUpgradeHeight            uint64
 	StakeCollateralMigrationV1ActivationHeight uint64
 	StakeSlashSettlementV1ActivationHeight     uint64
+	ValidatorPenaltyV2ActivationHeight         uint64
+	StakeSlashSettlementV2ActivationHeight     uint64
+	SlashBlockProofVerifier                    func(core.SlashBlockProof, uint64) (core.VerifiedSlashBlockProof, error)
 	ViewChangeActivationHeight                 uint64
 	SaleMigration                              *store.SaleMigration
 	// Approved durable purchase intents are built at the real slot and parent.
@@ -514,6 +517,34 @@ func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logg
 	if cfg.Registry != nil {
 		cfg.Registry.SetSecurityHardeningActivationHeight(cfg.SecurityHardeningActivationHeight)
 	}
+	if cfg.ValidatorPenaltyV2ActivationHeight != 0 {
+		if cfg.Registry == nil || cfg.LPoDMigration == nil ||
+			cfg.LPoDMigration.PositionLifecycleVersion != 1 ||
+			cfg.StakeCollateralMigrationV1ActivationHeight == 0 ||
+			cfg.ValidatorPenaltyV2ActivationHeight < cfg.StakeCollateralMigrationV1ActivationHeight {
+			collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr,
+				errors.New("validator penalty v2 requires registry, canonical LPoD lifecycle, and earlier collateral migration"))
+		} else if err := cfg.Registry.ConfigureValidatorPenaltyV2(cfg.ValidatorPenaltyV2ActivationHeight); err != nil {
+			collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
+		}
+	}
+	if cfg.StakeSlashSettlementV2ActivationHeight != 0 {
+		if cfg.Registry == nil || cfg.LPoDMigration == nil ||
+			cfg.LPoDMigration.PositionLifecycleVersion != 1 ||
+			cfg.StakeCollateralMigrationV1ActivationHeight == 0 ||
+			cfg.StakeSlashSettlementV2ActivationHeight < cfg.StakeCollateralMigrationV1ActivationHeight ||
+			cfg.SlashBlockProofVerifier == nil {
+			collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr,
+				errors.New("validator slash settlement v2 requires migrated collateral and a trusted historical proof verifier"))
+		} else {
+			if err := cfg.Registry.ConfigureStakeSlashSettlementV2(
+				cfg.StakeSlashSettlementV2ActivationHeight,
+			); err != nil {
+				collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
+			}
+			cfg.Registry.SetSlashProofVerifier(cfg.SlashBlockProofVerifier)
+		}
+	}
 	if cfg.SaleMigration != nil && cfg.ValidatorAuthorityFork != nil && cfg.SaleMigration.AuthorityFork == nil {
 		m := *cfg.SaleMigration
 		m.AuthorityFork = cfg.ValidatorAuthorityFork.Clone()
@@ -560,6 +591,13 @@ func NewEngine(cfg Config, chain *core.Chain, pool *core.Mempool, log *slog.Logg
 			); err != nil {
 				collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
 				log.Error("stake slash settlement v1 activation binding failed", "err", err)
+			}
+		}
+		if cfg.Registry != nil && (cfg.ValidatorPenaltyV2ActivationHeight != 0 ||
+			cfg.StakeSlashSettlementV2ActivationHeight != 0) {
+			if err := cfg.Registry.ConfigureValidatorPenaltyV2Genesis(m.Genesis); err != nil {
+				collateralMigrationSetupErr = errors.Join(collateralMigrationSetupErr, err)
+				log.Error("validator penalty v2 genesis binding failed", "err", err)
 			}
 		}
 	}
@@ -2444,6 +2482,30 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 		)
 	}
 
+	if activation := e.cfg.ValidatorPenaltyV2ActivationHeight; activation != 0 && height >= activation {
+		if e.cfg.Registry == nil {
+			return nil, fmt.Errorf("validator penalty activation requires a registry")
+		}
+		participationTx, err := e.buildFinalityParticipationTx(parent)
+		if err != nil {
+			return nil, fmt.Errorf("build canonical finality participation receipt: %w", err)
+		}
+		inactivityTxs, err := e.cfg.Registry.BuildValidatorInactivitySettlementTxsAfterReceipt(
+			participationTx, height,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("build canonical inactivity settlement: %w", err)
+		}
+		// An inactivity debit cannot share a block with a slash settlement.
+		if len(inactivityTxs) == 0 {
+			txs = e.withSlashSettlement(txs, height)
+		}
+		txs = append(txs, participationTx)
+		txs = append(txs, inactivityTxs...)
+	} else {
+		txs = e.withSlashSettlement(txs, height)
+	}
+
 	header := core.BlockHeader{
 		Height:       height,
 		PrevHash:     parent.Hash(),
@@ -2537,6 +2599,9 @@ func (e *Engine) validateSelfProducedBlock(block *core.Block) error {
 	if err := blockKeyImageCheck(block); err != nil {
 		return fmt.Errorf("block key-image check failed: %w", err)
 	}
+	if err := e.validateFinalityParticipationBlock(block); err != nil {
+		return fmt.Errorf("finality participation validation failed: %w", err)
+	}
 	if err := e.verifyBlockWithSales(block); err != nil {
 		return fmt.Errorf("block transaction verification failed: %w", err)
 	}
@@ -2576,6 +2641,7 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 	// Detection is read-only here. Only a block that passes every consensus
 	// check and is durably committed is recorded below.
 	hash := block.Hash()
+	e.recordSlashEvidence(block)
 	if ev := e.slashing.DetectDoubleSign(
 		block.Header.Height, block.Header.Round, block.Header.PrevHash,
 		block.Header.ValidatorPub, hash, block.Header.Signature,
@@ -2779,6 +2845,132 @@ func (e *Engine) validateRingCTV4Activation(block *core.Block) error {
 	for i := range block.Txs {
 		if err := e.validateVersionWithSales(&block.Txs[i], block.Header.Height, activation); err != nil {
 			return fmt.Errorf("tx[%d]: %w", i, err)
+		}
+	}
+	if err := e.validateFinalityParticipationBlock(block); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) buildFinalityParticipationTx(parent *core.Block) (core.Transaction, error) {
+	if parent == nil || parent.Header.Height == ^uint64(0) {
+		return core.Transaction{}, fmt.Errorf("canonical parent is required")
+	}
+	parentHash := parent.Hash()
+	receipt := core.FinalityParticipationReceipt{
+		Height: parent.Header.Height, BlockHash: parentHash,
+	}
+	e.mu.Lock()
+	committee, err := e.finalityCommitteeLocked(parent.Header.Height, true)
+	if err != nil {
+		e.mu.Unlock()
+		return core.Transaction{}, fmt.Errorf("load parent finality committee: %w", err)
+	}
+	receipt.ThresholdPPM = committee.thresholdPPM
+	receipt.Committee = make([]crypto.ValidatorPubKey, len(committee.validators))
+	for i, validator := range committee.validators {
+		receipt.Committee[i] = append(crypto.ValidatorPubKey(nil), validator...)
+	}
+	votes := e.votesByHeight[parent.Header.Height]
+	for validatorID, vote := range votes {
+		if vote.hash != parentHash {
+			continue
+		}
+		raw, err := hex.DecodeString(validatorID)
+		if err != nil || len(raw) != 32 {
+			e.mu.Unlock()
+			return core.Transaction{}, fmt.Errorf("invalid local validator identity in participation journal")
+		}
+		receipt.Votes = append(receipt.Votes, core.FinalityParticipationVote{
+			Validator:   append(crypto.ValidatorPubKey(nil), raw...),
+			VoteVersion: vote.version,
+			Signature:   append([]byte(nil), vote.signature...),
+		})
+	}
+	e.mu.Unlock()
+	sort.Slice(receipt.Committee, func(i, j int) bool {
+		return bytes.Compare(receipt.Committee[i], receipt.Committee[j]) < 0
+	})
+	sort.Slice(receipt.Votes, func(i, j int) bool {
+		return bytes.Compare(receipt.Votes[i].Validator, receipt.Votes[j].Validator) < 0
+	})
+	needed, err := core.RequiredFinalityVotes(len(receipt.Committee), receipt.ThresholdPPM)
+	if err != nil {
+		return core.Transaction{}, err
+	}
+	receipt.Finalized = len(receipt.Votes) >= needed
+	return core.FinalityParticipationTx(receipt)
+}
+
+func (e *Engine) validateFinalityParticipationBlock(block *core.Block) error {
+	if block == nil {
+		return fmt.Errorf("nil block")
+	}
+	activation := e.cfg.ValidatorPenaltyV2ActivationHeight
+	receiptIndex := -1
+	for i := range block.Txs {
+		if !block.Txs[i].IsFinalityParticipation() {
+			continue
+		}
+		if receiptIndex >= 0 {
+			return fmt.Errorf("multiple finality participation receipts")
+		}
+		receiptIndex = i
+	}
+	if activation == 0 || block.Header.Height < activation {
+		if receiptIndex >= 0 {
+			return fmt.Errorf("finality participation receipt precedes activation")
+		}
+		for i := range block.Txs {
+			if block.Txs[i].IsValidatorInactivitySettlement() {
+				return fmt.Errorf("inactivity settlement precedes validator penalty activation")
+			}
+		}
+		return nil
+	}
+	if block.Header.Height == 0 || receiptIndex < 0 {
+		return fmt.Errorf("active block must include exactly one finality participation receipt")
+	}
+	for i := range block.Txs {
+		if i < receiptIndex && block.Txs[i].IsValidatorInactivitySettlement() {
+			return fmt.Errorf("inactivity settlement must follow the participation receipt")
+		}
+		if i > receiptIndex && !block.Txs[i].IsValidatorInactivitySettlement() {
+			return fmt.Errorf("only inactivity settlement batches may follow the participation receipt")
+		}
+	}
+	receipt, err := core.DecodeFinalityParticipationReceipt(block.Txs[receiptIndex].Extra)
+	if err != nil {
+		return err
+	}
+	if receipt.Height != block.Header.Height-1 || receipt.BlockHash != block.Header.PrevHash {
+		return fmt.Errorf("finality participation receipt is not bound to the canonical parent")
+	}
+	e.mu.Lock()
+	committee, err := e.finalityCommitteeLocked(receipt.Height, true)
+	e.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("load historical finality committee: %w", err)
+	}
+	if receipt.ThresholdPPM != committee.thresholdPPM || len(receipt.Committee) != len(committee.validators) {
+		return fmt.Errorf("participation receipt committee metadata does not match the historical snapshot")
+	}
+	for i := range committee.validators {
+		if !bytes.Equal(receipt.Committee[i], committee.validators[i]) {
+			return fmt.Errorf("participation receipt committee differs from the historical snapshot")
+		}
+	}
+	for i, vote := range receipt.Votes {
+		if !finalityCommitteeContains(committee, vote.Validator) {
+			return fmt.Errorf("participation vote %d is from outside the historical committee", i)
+		}
+		if vote.VoteVersion != e.expectedFinalityVoteVersion(receipt.Height) {
+			return fmt.Errorf("participation vote %d uses an inactive signature version", i)
+		}
+		message := crypto.FinalityVoteMessage(vote.VoteVersion, receipt.Height, receipt.BlockHash)
+		if !e.authority(vote.Validator, receipt.Height).Verify(message, vote.Signature) {
+			return fmt.Errorf("participation vote %d has an invalid signature", i)
 		}
 	}
 	return nil

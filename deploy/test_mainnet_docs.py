@@ -164,6 +164,21 @@ class MainnetDocsTests(unittest.TestCase):
         self.assertNotIn("The node joins the active validator set automatically", installer)
         self.assertNotIn("Transfer at least ${BOLD}100,000 APRO", installer)
         self.assertNotIn("Double-sign penalty: 10%", installer)
+        self.assertIn("Mainnet V2 monetary penalties are not active yet.", installer)
+
+    def test_validator_penalty_docs_distinguish_planned_v2_from_live_mainnet(self):
+        validators = Path(__file__).with_name("VALIDATORS.md").read_text()
+        public_readme = Path(__file__).with_name("README-public.md").read_text()
+        mainnet_installer = Path(__file__).with_name("install-mainnet-validator.sh").read_text()
+        self.assertIn("Monetary V2 penalties are not active on Mainnet yet.", validators)
+        self.assertIn("**1/4096**", validators)
+        self.assertIn("**5,184 epochs**", validators)
+        self.assertIn("**10,368 epochs**", validators)
+        self.assertIn("quorum-authenticated checkpoint", validators)
+        self.assertIn("monetary V2 penalties are not active on Mainnet yet", public_readme)
+        self.assertNotIn("10% stake debit", public_readme)
+        self.assertNotIn("10%", mainnet_installer)
+        self.assertIn("Mainnet V2 monetary penalties are not active yet", mainnet_installer)
 
     def test_legacy_pinned_installer_is_not_presented_as_mainnet(self):
         with tempfile.TemporaryDirectory() as tmp:

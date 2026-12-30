@@ -179,6 +179,9 @@ func (v *TxVerifier) VerifyTx(tx *Transaction) error {
 // that would include tx. Callers admitting transactions to a mempool must pass
 // the next candidate block height.
 func (v *TxVerifier) VerifyTxAtHeight(tx *Transaction, height uint64) error {
+	if tx != nil && (tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement()) {
+		return fmt.Errorf("tx verifier: validator penalty settlement is consensus-only")
+	}
 	if (v.stakedCollateralRingExclusionActivationHeight > 0 ||
 		v.lpodBeneficiaryActivationHeight > 0 || v.lpodRecoveryActivationHeight > 0) && height == 0 {
 		return fmt.Errorf("height-aware transaction verification requires a nonzero candidate height")
@@ -269,7 +272,8 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 	// from external sources.  They are synthesized by the consensus engine
 	// only and are never routed through the public tx pipeline.  Silently
 	// accepting one here would allow inflation without any cryptographic check.
-	if tx.IsStakeSlashSettlement() {
+	if tx.IsStakeSlashSettlement() || tx.IsStakeSlashSettlementV2() ||
+		tx.IsValidatorInactivitySettlement() {
 		for i, out := range tx.Outputs {
 			if i >= len(tx.RangeProofs) || tx.RangeProofs[i] == nil {
 				return fmt.Errorf("stake slash settlement: missing range proof for output %d", i)
@@ -293,6 +297,11 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 			}
 		}
 		return nil
+	}
+	if tx.IsFinalityParticipation() {
+		// A receipt has no spend proof. The consensus engine verifies each
+		// signature against the historical committee and canonical parent.
+		return tx.Validate()
 	}
 	if len(tx.Inputs) == 0 {
 		if tx.IsStake() {
@@ -620,8 +629,32 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 // reward) are enforced by validateCoinbasePolicy in the consensus engine before
 // this function is called.
 func (v *TxVerifier) VerifyBlock(block *Block) error {
+	return v.verifyBlock(block, false)
+}
+
+// VerifyBlockWithValidatedSlashV2 verifies cryptographic proofs after the
+// validator registry has accepted all V2 slash settlements in the block.
+func (v *TxVerifier) VerifyBlockWithValidatedSlashV2(block *Block) error {
+	return v.VerifyBlockWithValidatedSystemPenalties(block)
+}
+
+// VerifyBlockWithValidatedSystemPenalties verifies after the registry accepts
+// all system penalty transactions in the block. Ordinary callers must use
+// VerifyBlock, which rejects those transactions.
+func (v *TxVerifier) VerifyBlockWithValidatedSystemPenalties(block *Block) error {
+	return v.verifyBlock(block, true)
+}
+
+func (v *TxVerifier) verifyBlock(block *Block, registryValidatedSlashV2 bool) error {
 	if block == nil {
 		return fmt.Errorf("tx verifier: nil block")
+	}
+	if !registryValidatedSlashV2 {
+		for i, tx := range block.Txs {
+			if tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement() {
+				return fmt.Errorf("tx verifier: block tx[%d] requires validator-registry penalty validation", i)
+			}
+		}
 	}
 	if err := block.ValidateWitnessActivation(v.witnessActivationHeight); err != nil {
 		return err

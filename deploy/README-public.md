@@ -1,3 +1,5 @@
+> **Mainnet onboarding:** A verified self-service mainnet bootstrap release is not yet published. The current `install-validator.sh` must not be used as a mainnet installer. Read [the mainnet guide](MAINNET.md) before installing or funding a new validator. Source-build and CI success alone do not prove compatibility with the live chain.
+
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/aperod-network/aperod-node/main/.github/images/og.png" alt="Aperod APRO — privacy-first Layer-1 network" width="1280" />

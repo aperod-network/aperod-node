@@ -20,13 +20,17 @@ import (
 
 const (
 	walletChangesMaxEvents       = 128
-	walletChangesMaxHeights      = 128
 	walletChangesMaxBlockBytes   = 2 << 20
 	walletChangesMaxDecodeBytes  = 8 << 20
 	walletChangesMaxResponseSize = 512 << 10
 	walletChangesMaxPendingKeys  = 4096
 	walletChangesMaxResumeEvents = 16384
 )
+
+// walletChangesMaxHeights bounds how many canonical heights a single
+// /api/v1/wallet/changes page examines. Kept as a package variable so unit
+// tests can exercise boundary pagination without writing 4,096 blocks.
+var walletChangesMaxHeights = 4096
 
 type walletChangesCursor struct {
 	SnapshotID string `json:"s"`
@@ -462,6 +466,8 @@ func (s *Server) restWalletChanges(w http.ResponseWriter, r *http.Request) {
 	// Use a fixed, protocol-bounded capacity; never size an allocation directly
 	// from a request parameter.
 	events := make([]map[string]interface{}, 0, walletChangesMaxEvents)
+	baseEncoded, _ := json.Marshal(walletChangesResponse(id, entry, fromHeight, fromHashText, events, "", false))
+	estimatedSize := len(baseEncoded)
 	next := cursor
 	expectedParent := fromHash
 	if cursor.Height > fromHeight+1 {
@@ -523,10 +529,12 @@ func (s *Server) restWalletChanges(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for index := start; index < len(blockEvents); index++ {
-			candidate := append(events, blockEvents[index])
-			response := walletChangesResponse(id, entry, fromHeight, fromHashText, candidate, "", false)
-			encoded, _ := json.Marshal(response)
-			if len(candidate) > limit || len(encoded) > walletChangesMaxResponseSize {
+			evBytes, _ := json.Marshal(blockEvents[index])
+			addedBytes := len(evBytes)
+			if len(events) > 0 {
+				addedBytes++ // JSON array comma separator
+			}
+			if len(events)+1 > limit || estimatedSize+addedBytes > walletChangesMaxResponseSize {
 				if len(events) == 0 {
 					writeWalletSnapshotError(w, http.StatusServiceUnavailable, "EVENT_TOO_LARGE", "a single wallet event exceeds response bounds")
 					return
@@ -534,7 +542,8 @@ func (s *Server) restWalletChanges(w http.ResponseWriter, r *http.Request) {
 				next.Height, next.EventIndex, more = height, index, true
 				break
 			}
-			events = candidate
+			events = append(events, blockEvents[index])
+			estimatedSize += addedBytes
 			next.Height, next.EventIndex = height, index+1
 		}
 		if more {

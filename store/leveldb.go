@@ -36,11 +36,12 @@ var (
 
 // DB wraps a LevelDB database with typed methods for blockchain data.
 type DB struct {
-	db          *leveldb.DB
-	path        string
-	canonicalMu sync.Mutex
-	proposalMu  sync.Mutex // serializes read/check/fsync of local signing reservations
-	ringMu      sync.Mutex // serializes canonical rm/ and dense sampling-index writes
+	db            *leveldb.DB
+	path          string
+	canonicalMu   sync.Mutex
+	proposalMu    sync.Mutex // serializes read/check/fsync of local signing reservations
+	ringMu        sync.Mutex // serializes canonical rm/ and dense sampling-index writes
+	slashReplayMu sync.Mutex // serializes resource-intensive isolated slash-proof replay
 }
 
 // Open opens or creates a LevelDB database at path.

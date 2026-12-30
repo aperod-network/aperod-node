@@ -15,6 +15,61 @@ import (
 	"github.com/aperod/aperod/store"
 )
 
+type candidateReplaySession struct {
+	engine *Engine
+	root   crypto.Hash32
+}
+
+func (s *candidateReplaySession) Tip() (uint64, crypto.Hash32) {
+	tip := s.engine.chain.Tip()
+	return tip.Header.Height, tip.Hash()
+}
+
+func (s *candidateReplaySession) StateRoot() (crypto.Hash32, error) { return s.root, nil }
+
+func (s *candidateReplaySession) ApplyCanonicalBlock(core.Block) error {
+	return fmt.Errorf("candidate fixture has no post-checkpoint canonical blocks")
+}
+
+func (s *candidateReplaySession) ForkAtTip() (store.SlashReplayBranch, error) {
+	return &candidateReplayBranch{engine: s.engine, root: s.root}, nil
+}
+
+func (s *candidateReplaySession) Close() error { return nil }
+
+type candidateReplayBranch struct {
+	engine *Engine
+	root   crypto.Hash32
+}
+
+func (b *candidateReplayBranch) Tip() (uint64, crypto.Hash32) {
+	tip := b.engine.chain.Tip()
+	return tip.Header.Height, tip.Hash()
+}
+
+func (b *candidateReplayBranch) StateRoot() (crypto.Hash32, error) { return b.root, nil }
+
+func (b *candidateReplayBranch) ValidateCandidate(block core.Block) error {
+	return b.engine.ValidateBlockCandidateAtTip(block.Header.PrevHash, &block)
+}
+
+func (b *candidateReplayBranch) Close() error { return nil }
+
+func candidateReplayCheckpoint(genesis, parent crypto.Hash32) core.SlashStateCheckpoint {
+	sections := make([]core.SlashStateSection, 0, len(core.SlashStateCheckpointSections()))
+	for _, name := range core.SlashStateCheckpointSections() {
+		sections = append(sections, core.SlashStateSection{
+			Name: name, Digest: crypto.HashBytes([]byte("candidate fixture state"), []byte(name)),
+		})
+	}
+	root, _ := core.ComputeSlashStateRoot(sections)
+	return core.SlashStateCheckpoint{
+		Version: core.SlashStateCheckpointVersion, Genesis: genesis,
+		ActivationHeight: 2, Height: 1, BlockHash: parent,
+		StateRoot: root, Sections: sections,
+	}
+}
+
 // The historical engine is frozen at the parent. The separate evidence database
 // holds both branch bodies and the canonical anchor. Only isolated fixture
 // issuance is used; this is not production history or a monetary slash.
@@ -99,7 +154,20 @@ func fundedCandidateFixture(t *testing.T) (*Engine, *store.DB, crypto.ValidatorP
 	testutil.NoError(t, db.SaveFinalityCommitteeSnapshot(store.FinalityCommitteeSnapshot{
 		Version: 1, Epoch: 0, Validators: []crypto.ValidatorPubKey{public}, BFTThresholdPPM: 667000,
 	}))
+	_, forkIdentity, err := crypto.GenerateValidatorKey()
+	testutil.NoError(t, err)
+	forkReplacementKey, forkReplacement, err := crypto.GenerateValidatorKey()
+	testutil.NoError(t, err)
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis.Hash(), Height: 2, Parent: parent.Hash(),
+		Identity: forkIdentity, Replacement: forkReplacement,
+		RegistrySHA256: crypto.HashBytes([]byte("candidate fixture registry")),
+	}
+	authorityFork.Possession, err = forkReplacementKey.Sign(authorityFork.Message())
+	testutil.NoError(t, err)
+	checkpoint := candidateReplayCheckpoint(genesis.Hash(), parent.Hash())
 	rules := store.SlashBlockRules{Genesis: genesis.Hash(), ActivationHeight: 2, Retention: core.SlashBlockUntilCollateralReturn,
+		AuthorityFork: authorityFork,
 		// This fixture funds branch transfers, not staking/slashing. Retention
 		// is an explicit boundary stub and does not establish slashable money.
 		ValidateRetainedCollateral: func(hash crypto.Hash32, height uint64, validator crypto.ValidatorPubKey, offense uint64) error {
@@ -108,8 +176,17 @@ func fundedCandidateFixture(t *testing.T) (*Engine, *store.DB, crypto.ValidatorP
 			}
 			return nil
 		},
-		ValidateCandidate: func(parent, candidate core.Block) error {
-			return engine.ValidateBlockCandidateAtTip(parent.Hash(), &candidate)
+		AuthenticateStateCheckpoint: func(height uint64, hash crypto.Hash32, activation uint64) (core.SlashStateCheckpoint, error) {
+			if height != 1 || hash != parent.Hash() || activation != 2 {
+				return core.SlashStateCheckpoint{}, fmt.Errorf("wrong replay checkpoint")
+			}
+			return checkpoint, nil
+		},
+		OpenSlashReplay: func(got core.SlashStateCheckpoint) (store.SlashReplaySession, error) {
+			if got.StateRoot != checkpoint.StateRoot {
+				return nil, fmt.Errorf("wrong replay root")
+			}
+			return &candidateReplaySession{engine: engine, root: checkpoint.StateRoot}, nil
 		},
 	}
 	return engine, db, private, core.SlashBlockProof{First: blocks[0].Header, Second: blocks[1].Header}, rules
@@ -131,8 +208,12 @@ func TestCandidateValidationFundedBranchesDoNotApplyOrSpend(t *testing.T) {
 		t.Fatal("valid funded controls did not authenticate block evidence")
 	}
 	// The first candidate must not spend its input or make the second fail.
-	if _, err := db.LoadPendingSlashBlockProof(ref, rules); err != nil {
+	verified, err := db.LoadPendingSlashBlockProof(ref, rules)
+	if err != nil {
 		t.Fatalf("repeat validation of sibling branches failed: %v", err)
+	}
+	if verified == nil || !verified.FullBodiesVerified() {
+		t.Fatal("replayed candidate bodies did not produce full-proof authorization")
 	}
 	if e.chain.Tip().Hash() != tip ||
 		!reflect.DeepEqual(e.utxos.TakeSnapshot(), beforeUTXOs) ||
@@ -175,6 +256,11 @@ func TestCandidateValidationRejectsResignedInvalidTransferBeforeEvidence(t *test
 func TestIncomingInvalidConflictingCandidateIsNotRecordedAsSlashEvidence(t *testing.T) {
 	e, db, private, proof, _ := fundedCandidateFixture(t)
 	e.cfg.OnCanonicalBlock = func(_ *core.Block, _ *avm.PreparedBlock) error { return nil }
+	genesis, err := db.GetBlockHashByHeight(0)
+	testutil.NoError(t, err)
+	e.cfg.Store = db
+	e.cfg.StakeSlashSettlementV2ActivationHeight = proof.First.Height
+	e.cfg.SlashBlockProofVerifier = db.SlashHeaderVerifier(genesis, proof.First.Height, nil)
 
 	raw, err := db.GetRawBlock(proof.First.Hash())
 	testutil.NoError(t, err)
@@ -188,9 +274,8 @@ func TestIncomingInvalidConflictingCandidateIsNotRecordedAsSlashEvidence(t *test
 	}
 
 	// Make a distinct, validly signed header for the same proposal slot, but
-	// leave the transaction invalid. Detection may classify it as an
-	// unverified conflict; it must never replace or supplement the accepted
-	// slot used to construct slash evidence.
+	// leave the transaction invalid. A header-only signature check must not
+	// persist it as financial evidence before full candidate validation.
 	raw, err = db.GetRawBlock(proof.Second.Hash())
 	testutil.NoError(t, err)
 	var rejected core.Block
@@ -203,6 +288,9 @@ func TestIncomingInvalidConflictingCandidateIsNotRecordedAsSlashEvidence(t *test
 	}
 	if err := e.handleIncomingBlock(&rejected); err == nil {
 		t.Fatal("invalid conflicting candidate was accepted")
+	}
+	if ids, _, err := db.ListSlashHeaderEvidence(); err != nil || len(ids) != 0 {
+		t.Fatalf("header-only invalid candidate was persisted as slash evidence: count=%d err=%v", len(ids), err)
 	}
 
 	if tip := e.chain.Tip(); tip == nil || tip.Hash() != accepted.Hash() {

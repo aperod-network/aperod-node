@@ -227,13 +227,15 @@ func makeSlashSettlementFixture(t *testing.T, lotAmounts []uint64) (
 			InclusionHeight:     inclusionHeight,
 			Retention:           SlashBlockUntilCollateralReturn,
 			InclusionParentHash: first.Hash(),
+			CheckpointHash:      crypto.HashStr("settlement-test-checkpoint"),
 			ValidateRetainedCollateral: func(parentHash crypto.Hash32, parentHeight uint64, validator crypto.ValidatorPubKey, offenseHeight uint64) error {
 				return nil
 			},
-			Parent:        parentHeader,
-			ParentHash:    parentHeader.Hash(),
-			CanonicalHash: first.Hash(),
-			Committee:     []crypto.ValidatorPubKey{valPub},
+			ValidateStateCheckpoint: func(uint64, crypto.Hash32, uint64) error { return nil },
+			Parent:                  parentHeader,
+			ParentHash:              parentHeader.Hash(),
+			CanonicalHash:           first.Hash(),
+			Committee:               []crypto.ValidatorPubKey{valPub},
 			ValidateCandidate: func(parentHash crypto.Hash32, header BlockHeader) error {
 				return nil
 			},
@@ -452,6 +454,35 @@ func TestStakeSlashSettlementSingleAndMultiBatchExactBurnRollbackAndReopen(t *te
 	}
 	if err := reopened.ValidateBlockStakeTxs(block0.Txs, 15); err == nil {
 		t.Fatal("reopened registry allowed duplicate slash settlement")
+	}
+}
+
+func TestStakeSlashSettlementV2SupersedesLegacyV1(t *testing.T) {
+	_, _, _, _, _, _, proof, registry, utxos := makeSlashSettlementFixture(t, []uint64{MinStakeNAPR})
+	entry, ok := registry.GetEntry(proof.First.ValidatorPub)
+	if !ok {
+		t.Fatal("validator missing")
+	}
+	txs, err := BuildStakeSlashSettlementTxsV1(
+		crypto.HashStr("slash-settlement-genesis-v1"), proof, &entry, utxos,
+	)
+	if err != nil {
+		t.Fatalf("BuildStakeSlashSettlementTxsV1: %v", err)
+	}
+	if err := registry.ConfigureStakeSlashSettlementV2(100); err != nil {
+		t.Fatalf("configure V2 activation: %v", err)
+	}
+	if err := registry.ValidateBlockStakeTxs(txs[:1], 13); err != nil {
+		t.Fatalf("legacy settlement should remain valid before V2 activation: %v", err)
+	}
+	if err := registry.ValidateBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("legacy V1 settlement was accepted at the V2 activation height")
+	}
+	if _, err := registry.ApplyBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("ApplyBlockStakeTxs accepted a superseded V1 settlement")
+	}
+	if err := registry.ReplayBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("ReplayBlockStakeTxs accepted a superseded V1 settlement")
 	}
 }
 

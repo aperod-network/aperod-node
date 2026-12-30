@@ -460,8 +460,10 @@ echo -e "     API-заявка записывается вне блокчейн�
 echo -e "     The API application is an off-chain record and does not activate a validator."
 echo -e "     Не отправляйте APRO на основании вывода этого установщика /"
 echo -e "     Do not send APRO based on this installer's output."
-echo -e "     Списание 10% стейка при двойной подписи не реализовано /"
-echo -e "     A durable 10% stake debit for double-signing is not implemented."
+echo -e "     Денежные штрафы V2 в Mainnet пока не активированы /"
+echo -e "     Mainnet V2 monetary penalties are not active yet."
+echo -e "     Обнаружение конфликта само по себе не означает списание /"
+echo -e "     Conflict detection alone does not mean collateral was debited."
 echo
 echo -e "  Публичный ключ / Public key: ${BOLD}${PUBKEY_HEX}${NC}"
 echo -e "  P2P-адрес / P2P endpoint:   /ip4/${MY_IP}/tcp/${P2P_PORT}"

@@ -14,16 +14,10 @@ func TestStakeCollateralMigrationActivationRequiresCanonicalLPoDWitness(t *testi
 	}
 }
 
-func TestStakeSlashSettlementActivationRequiresMigrationOrdering(t *testing.T) {
+func TestRetiredStakeSlashSettlementV1CannotBeConfigured(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Consensus.LPoDMigrationFile = "/tmp/fake-lpod.json"
-	cfg.Consensus.StakeCollateralMigrationV1ActivationHeight = 4_500_000
-	cfg.Consensus.StakeSlashSettlementV1ActivationHeight = 4_499_999
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("slash settlement height earlier than collateral migration height was accepted")
-	}
-	cfg.Consensus.StakeSlashSettlementV1ActivationHeight = 4_530_000
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("valid ordered activation heights rejected: %v", err)
+	cfg.Consensus.StakeSlashSettlementV1ActivationHeight = 100
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "stake_slash_settlement_v1 is retired") {
+		t.Fatalf("legacy fixed-10%% settlement was not rejected: %v", err)
 	}
 }

@@ -15,6 +15,13 @@ func (e *Engine) validateVersionWithSales(tx *core.Transaction, height, activati
 		_, err := tx.SaleAuthorization()
 		return err
 	}
+	if tx.IsFinalityParticipation() {
+		forkHeight := e.cfg.ValidatorPenaltyV2ActivationHeight
+		if forkHeight == 0 || height < forkHeight {
+			return fmt.Errorf("finality participation transaction version %d is not active", tx.Version)
+		}
+		return tx.Validate()
+	}
 	var slashSettlementActivation uint64
 	if e.cfg.Registry != nil {
 		slashSettlementActivation = e.cfg.Registry.StakeSlashSettlementV1Activation()
@@ -49,12 +56,30 @@ func (e *Engine) prepareSale(b *core.Block) (*store.SaleSettlement, error) {
 }
 
 func (e *Engine) verifyBlockWithSales(b *core.Block) error {
+	hasSystemPenalty := false
+	for i := range b.Txs {
+		if b.Txs[i].IsStakeSlashSettlementV2() ||
+			b.Txs[i].IsValidatorInactivitySettlement() {
+			hasSystemPenalty = true
+			break
+		}
+	}
+	verify := e.txVerifier.VerifyBlock
+	if hasSystemPenalty {
+		if e.cfg.Registry == nil {
+			return fmt.Errorf("validator penalty settlement requires a validator registry")
+		}
+		if err := e.cfg.Registry.ValidateBlockStakeTxs(b.Txs, b.Header.Height); err != nil {
+			return fmt.Errorf("validator penalty registry validation failed: %w", err)
+		}
+		verify = e.txVerifier.VerifyBlockWithValidatedSystemPenalties
+	}
 	prepared, err := e.prepareSale(b)
 	if err != nil {
 		return err
 	}
 	if prepared == nil {
-		return e.txVerifier.VerifyBlock(b)
+		return verify(b)
 	}
 	// The sale-specific validator has checked opening, issuer authority,
 	// checkpoint, allocation and replay fences. Keep the generic verifier
@@ -66,5 +91,5 @@ func (e *Engine) verifyBlockWithSales(b *core.Block) error {
 			filtered.Txs = append(filtered.Txs, tx)
 		}
 	}
-	return e.txVerifier.VerifyBlock(&filtered)
+	return verify(&filtered)
 }

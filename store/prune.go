@@ -31,6 +31,26 @@ func (d *DB) PruneBlocksOlderThan(pruneBelow uint64) (int, error) {
 	cursor := uint64(0)
 	if len(cursorBytes) == 8 {
 		cursor = binary.LittleEndian.Uint64(cursorBytes)
+	} else if len(cursorBytes) != 0 {
+		return 0, fmt.Errorf("corrupt pruning cursor: expected 8-byte height")
+	}
+	var slashReplayAnchorHeight uint64
+	archiveActivation, err := d.GetMeta(slashReplayArchiveActivationMetaKey)
+	if err != nil {
+		return 0, fmt.Errorf("read slash replay archive activation before pruning: %w", err)
+	}
+	if archiveActivation != nil {
+		if len(archiveActivation) != 8 {
+			return 0, fmt.Errorf("corrupt slash replay archive activation")
+		}
+		activation := binary.LittleEndian.Uint64(archiveActivation)
+		if activation < 2 {
+			return 0, fmt.Errorf("invalid slash replay archive activation")
+		}
+		slashReplayAnchorHeight = activation - 1
+		if cursor >= slashReplayAnchorHeight {
+			return 0, fmt.Errorf("pruning cursor crossed the slash replay checkpoint")
+		}
 	}
 
 	// Resolve the activation height once per call, rather than probing all
@@ -102,6 +122,16 @@ func (d *DB) PruneBlocksOlderThan(pruneBelow uint64) (int, error) {
 	end := pruneBelow
 	if end > cursor+maxPruneBatch {
 		end = cursor + maxPruneBatch
+	}
+	if slashReplayAnchorHeight != 0 {
+		// The pruning loop includes end. Keep the checkpoint body and every
+		// canonical body after it for deterministic post-activation replay.
+		if end >= slashReplayAnchorHeight {
+			end = slashReplayAnchorHeight - 1
+		}
+		if end <= cursor {
+			return 0, nil
+		}
 	}
 
 	pruned := 0

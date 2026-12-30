@@ -131,9 +131,9 @@ func main() {
 	api.Set("buildSignedTransaction", callbacks[6])
 	api.Set("thresholdOperation", callbacks[7])
 	callbacks = append(callbacks, js.FuncOf(buildLPoDTransaction))
-	api.Set("buildLPoDTransaction", callbacks[7])
+	api.Set("buildLPoDTransaction", callbacks[len(callbacks)-1])
 	callbacks = append(callbacks, js.FuncOf(identifyOutputs))
-	api.Set("identifyOutputs", callbacks[8])
+	api.Set("identifyOutputs", callbacks[len(callbacks)-1])
 	js.Global().Set("AperodWalletWasm", api)
 	select {}
 }

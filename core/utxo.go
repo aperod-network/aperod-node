@@ -591,6 +591,9 @@ func (s *UTXOSet) ClearPhantomSpent(ki crypto.KeyImage) (cleared bool, err error
 // Holding the lock across both passes prevents a concurrent goroutine from
 // sneaking in a conflicting key image between validation and application.
 func (s *UTXOSet) ApplyBlock(block *Block) error {
+	if block == nil {
+		return fmt.Errorf("cannot apply nil block")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -625,7 +628,8 @@ func (s *UTXOSet) ApplyBlock(block *Block) error {
 			seen[canonical] = txIdx
 			continue
 		}
-		if tx.IsCoinbase() || tx.IsStake() || tx.IsStakeSlashSettlement() {
+		if tx.IsCoinbase() || tx.IsStake() || tx.IsStakeSlashSettlement() ||
+			tx.IsStakeSlashSettlementV2() {
 			continue
 		}
 		for inputIdx, inp := range tx.Inputs {
@@ -880,6 +884,7 @@ func (s *UTXOSet) RollbackBlock(block *Block) error {
 		for i, out := range tx.Outputs {
 			key := UTXOKey{TxHash: txHash, OutputIndex: uint32(i)}
 			delete(s.utxos, key)
+			delete(s.stakedUTXOs, key)
 			delete(s.byPubKey, out.OneTimePub)
 			deletedKeys = append(deletedKeys, key)
 		}
@@ -1012,6 +1017,156 @@ func (s *UTXOSet) UnmarkStaked(txHash crypto.Hash32, outIdx uint32) {
 	delete(s.stakedUTXOs, k)
 	s.utxos[k] = u
 	s.byPubKey[u.OneTimePub] = u
+}
+
+// ReleaseStakedBatch atomically returns an exact set of staked outputs to the
+// spendable UTXO indexes. It rejects missing, duplicated, locked, or
+// public-key-colliding outputs before changing any state.
+func (s *UTXOSet) ReleaseStakedBatch(keys []UTXOKey) ([]*UTXO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seenKeys := make(map[UTXOKey]struct{}, len(keys))
+	seenPublics := make(map[crypto.Point32]struct{}, len(keys))
+	outputs := make([]*UTXO, len(keys))
+	for i, key := range keys {
+		if key.TxHash == (crypto.Hash32{}) {
+			return nil, fmt.Errorf("release staked batch: zero outpoint hash")
+		}
+		if _, duplicate := seenKeys[key]; duplicate {
+			return nil, fmt.Errorf("release staked batch: duplicate outpoint")
+		}
+		seenKeys[key] = struct{}{}
+		u := s.stakedUTXOs[key]
+		if u == nil {
+			return nil, fmt.Errorf("release staked batch: output %x:%d is not staked",
+				key.TxHash[:8], key.OutputIndex)
+		}
+		if s.utxos[key] != nil {
+			return nil, fmt.Errorf("release staked batch: output %x:%d is already active",
+				key.TxHash[:8], key.OutputIndex)
+		}
+		if u.ProtocolLocked {
+			return nil, fmt.Errorf("release staked batch: output %x:%d is protocol locked",
+				key.TxHash[:8], key.OutputIndex)
+		}
+		if active := s.byPubKey[u.OneTimePub]; active != nil {
+			return nil, fmt.Errorf("release staked batch: output key already active")
+		}
+		if spent := s.spentPubKeys[u.OneTimePub]; spent != nil {
+			return nil, fmt.Errorf("release staked batch: output key collides with a spent decoy")
+		}
+		if _, duplicate := seenPublics[u.OneTimePub]; duplicate {
+			return nil, fmt.Errorf("release staked batch: duplicate active output key")
+		}
+		seenPublics[u.OneTimePub] = struct{}{}
+		outputs[i] = cloneUTXO(u)
+	}
+	for key, u := range s.stakedUTXOs {
+		if _, beingReleased := seenKeys[key]; beingReleased || u == nil {
+			continue
+		}
+		if _, publicBeingReleased := seenPublics[u.OneTimePub]; publicBeingReleased {
+			return nil, fmt.Errorf("release staked batch: output key collides with another staked output")
+		}
+	}
+	for _, u := range outputs {
+		key := UTXOKey{TxHash: u.TxHash, OutputIndex: u.OutputIndex}
+		delete(s.stakedUTXOs, key)
+		s.utxos[key] = u
+		s.byPubKey[u.OneTimePub] = u
+	}
+	return outputs, nil
+}
+
+// ReplaceStakedCollateralBatch atomically consumes the old retained outputs
+// and moves the already-created, owner-recoverable remainder outputs into the
+// staked set. The caller burns source key images and records rollback copies
+// while holding the validator-registry lock.
+func (s *UTXOSet) ReplaceStakedCollateralBatch(
+	sources []UTXOKey,
+	replacements []UTXOKey,
+) ([]*UTXO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seenSources := make(map[UTXOKey]struct{}, len(sources))
+	sourcePublics := make(map[crypto.Point32]struct{}, len(sources))
+	consumed := make([]*UTXO, len(sources))
+	for i, key := range sources {
+		if key.TxHash == (crypto.Hash32{}) {
+			return nil, fmt.Errorf("replace collateral batch: zero source outpoint")
+		}
+		if _, duplicate := seenSources[key]; duplicate {
+			return nil, fmt.Errorf("replace collateral batch: duplicate source outpoint")
+		}
+		seenSources[key] = struct{}{}
+		u := s.stakedUTXOs[key]
+		if u == nil || s.utxos[key] != nil {
+			return nil, fmt.Errorf("replace collateral batch: source %x:%d is not exclusively staked",
+				key.TxHash[:8], key.OutputIndex)
+		}
+		if _, duplicate := sourcePublics[u.OneTimePub]; duplicate {
+			return nil, fmt.Errorf("replace collateral batch: duplicate source one-time key")
+		}
+		sourcePublics[u.OneTimePub] = struct{}{}
+		consumed[i] = cloneUTXO(u)
+	}
+
+	seenReplacements := make(map[UTXOKey]struct{}, len(replacements))
+	replacementPublics := make(map[crypto.Point32]struct{}, len(replacements))
+	replacementOutputs := make([]*UTXO, len(replacements))
+	for i, key := range replacements {
+		if key.TxHash == (crypto.Hash32{}) {
+			return nil, fmt.Errorf("replace collateral batch: zero replacement outpoint")
+		}
+		if _, duplicate := seenReplacements[key]; duplicate {
+			return nil, fmt.Errorf("replace collateral batch: duplicate replacement outpoint")
+		}
+		if _, source := seenSources[key]; source {
+			return nil, fmt.Errorf("replace collateral batch: source reused as replacement")
+		}
+		seenReplacements[key] = struct{}{}
+		u := s.utxos[key]
+		if u == nil || s.stakedUTXOs[key] != nil || u.ProtocolLocked {
+			return nil, fmt.Errorf("replace collateral batch: replacement %x:%d is not an active unlocked output",
+				key.TxHash[:8], key.OutputIndex)
+		}
+		if _, reused := sourcePublics[u.OneTimePub]; reused {
+			return nil, fmt.Errorf("replace collateral batch: replacement reuses a consumed one-time key")
+		}
+		if _, duplicate := replacementPublics[u.OneTimePub]; duplicate {
+			return nil, fmt.Errorf("replace collateral batch: duplicate replacement one-time key")
+		}
+		replacementPublics[u.OneTimePub] = struct{}{}
+		if active := s.byPubKey[u.OneTimePub]; active != nil &&
+			(active.TxHash != key.TxHash || active.OutputIndex != key.OutputIndex) {
+			return nil, fmt.Errorf("replace collateral batch: replacement key collides with active output")
+		}
+		for stakedKey, staked := range s.stakedUTXOs {
+			if _, beingConsumed := seenSources[stakedKey]; beingConsumed || staked == nil {
+				continue
+			}
+			if staked.OneTimePub == u.OneTimePub {
+				return nil, fmt.Errorf("replace collateral batch: replacement key collides with retained output")
+			}
+		}
+		replacementOutputs[i] = u
+	}
+
+	for _, key := range sources {
+		delete(s.stakedUTXOs, key)
+	}
+	for i, key := range replacements {
+		u := replacementOutputs[i]
+		delete(s.utxos, key)
+		if active := s.byPubKey[u.OneTimePub]; active != nil &&
+			active.TxHash == key.TxHash && active.OutputIndex == key.OutputIndex {
+			delete(s.byPubKey, u.OneTimePub)
+		}
+		s.stakedUTXOs[key] = u
+	}
+	return consumed, nil
 }
 
 // ConsumeStakedForSlash atomically removes a staked collateral UTXO during

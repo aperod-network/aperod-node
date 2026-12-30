@@ -124,7 +124,15 @@ func validateDailyJob(j *dailyJob) error {
 				return err
 			}
 			end := time.Date(date.Year(), date.Month(), date.Day(), 20, 0, 0, 0, loc)
-			if p.FirstTS < end.AddDate(0, 0, -1).UnixNano() || p.LastTS >= end.UnixNano() {
+			startNS, endNS := end.AddDate(0, 0, -1).UnixNano(), end.UnixNano()
+			if p.FirstTS < startNS {
+				return fail()
+			}
+			if !p.Preclosing && p.Last == p.WitnessHeight-1 {
+				if p.LastTS < endNS {
+					return fail()
+				}
+			} else if p.LastTS >= endNS {
 				return fail()
 			}
 			for id, validator := range p.Registry.Validators {

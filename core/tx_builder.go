@@ -262,7 +262,7 @@ func (b *TxBuilder) Build(amount uint64, recipient, changeAddr crypto.Address) (
 	// We iterate: pick UTXOs → estimate size → recalculate fee → check again.
 	// In practice this converges in ≤2 iterations because adding one UTXO
 	// changes fee by at most one input's weight (~576 bytes × feePerByte).
-	const maxInputs = 8
+	const maxInputs = defaultMaxTxInputs
 	var (
 		selected     []OwnedUTXO
 		totalIn      uint64
@@ -892,7 +892,7 @@ func (b *TxBuilder) MaxSpendable() MaxSpendableResult {
 		return res
 	}
 
-	const maxInputs = 8
+	const maxInputs = defaultMaxTxInputs
 	limit := len(available)
 	if limit > maxInputs {
 		limit = maxInputs
@@ -993,7 +993,7 @@ func (b *TxBuilder) EstimateFeeForAmount(amount uint64) FeeEstimateResult {
 // and their total.  available must already be sorted largest-first and
 // deduplicated by OneTimePub.
 func simulateGreedySelection(available []OwnedUTXO, amount, feePerByte uint64, version TxVersion) (int, uint64) {
-	const maxInputs = 8
+	const maxInputs = defaultMaxTxInputs
 	fee := txEstimateFeeVersion(version, 1, 2, feePerByte)
 	// Build rejects an amount that overflows once the initial fee is added.
 	if amount > ^uint64(0)-fee {
@@ -1020,6 +1020,10 @@ func simulateGreedySelection(available []OwnedUTXO, amount, feePerByte uint64, v
 // Estimated serialized byte sizes used for fee calculation.
 // These mirror the formula in Transaction.Size() (transaction.go).
 const (
+	// defaultMaxTxInputs bounds inputs per transaction so serialized size stays
+	// well under mempool MaxTxSize (100 KB: 32 CLSAG inputs ≈ 57 KB, 32 MLSAG ≈ 73 KB)
+	// and fits within the 512-decoy signing pool (32 * 15 = 480 decoys).
+	defaultMaxTxInputs = 32
 	// txOverheadBytes: version(1) + fee(8) + feeCommit(32).
 	txOverheadBytes = 41
 	// txBytesPerInput: input body: keyImage(32) + ring(16×32) + amountCommit(32) = 576

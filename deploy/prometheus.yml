@@ -8,7 +8,8 @@
 # and import grafana-dashboard.json.
 #
 # Required exporters:
-#   node_exporter — listens on 127.0.0.1:9100, including the systemd collector.
+#   node_exporter — local exporter listens on 127.0.0.1:9100. Additional
+#   private host targets are loaded from /etc/prometheus/targets/*.yml.
 # No backup or Backblaze metrics are configured on this host.
 
 global:
@@ -49,10 +50,16 @@ scrape_configs:
 
   # ── 3. node_exporter — CPU, RAM, disk, network and systemd services ───────
   - job_name: node-exporter
+    scrape_interval: 1m
     static_configs:
       - targets: ["127.0.0.1:9100"]
         labels:
           service: node-exporter
+          node: aperod-ovh1
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/*.yml
+        refresh_interval: 1m
 
   - job_name: alertmanager
     static_configs:

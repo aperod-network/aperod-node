@@ -544,6 +544,9 @@ func TestWalletChangesMissingWitnessHeightRequiresReconciliation(t *testing.T) {
 }
 
 func TestWalletChangesEmptyBlocksReturnBoundedResumeProgress(t *testing.T) {
+	prevMaxHeights := walletChangesMaxHeights
+	walletChangesMaxHeights = 128
+	t.Cleanup(func() { walletChangesMaxHeights = prevMaxHeights })
 	db, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

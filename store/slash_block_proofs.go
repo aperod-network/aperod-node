@@ -41,10 +41,14 @@ type SlashBlockRules struct {
 	// state at the supplied canonical tip, never an independently advancing
 	// live registry. Missing/stale state or actual return must fail closed.
 	ValidateRetainedCollateral func(parentHash crypto.Hash32, parentHeight uint64, validator crypto.ValidatorPubKey, offenseHeight uint64) error
-	// ValidateCandidate must fully replay each candidate against the parent's
-	// authenticated historical state. Structural validation alone is not enough.
-	// The callback must be read-only: evidence admission never advances the tip.
-	ValidateCandidate func(parent, candidate core.Block) error
+	// AuthenticateStateCheckpoint verifies the signed certificate and every
+	// complete state payload at activationHeight-1, then returns that exact
+	// checkpoint for isolated restore.
+	AuthenticateStateCheckpoint func(checkpointHeight uint64, checkpointHash crypto.Hash32, activationHeight uint64) (core.SlashStateCheckpoint, error)
+	// OpenSlashReplay restores that authenticated checkpoint into a disposable
+	// state. The returned session must replay canonical blocks and fork the exact
+	// offense parent for both candidates without writing to the live database.
+	OpenSlashReplay SlashReplayOpen
 }
 
 // VerifyPendingSlashBlockProof pins the parent, anchor, committee, tip and both
@@ -53,10 +57,14 @@ type SlashBlockRules struct {
 // fence is changed. The full historical-state validation callback is mandatory.
 func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules SlashBlockRules) (core.VerifiedSlashBlockProof, error) {
 	var empty core.VerifiedSlashBlockProof
-	if rules.Genesis == (crypto.Hash32{}) || rules.ActivationHeight == 0 ||
+	if d == nil || d.db == nil {
+		return empty, fmt.Errorf("slash block store: database is unavailable")
+	}
+	if rules.Genesis == (crypto.Hash32{}) || rules.ActivationHeight < 2 ||
 		rules.Retention != core.SlashBlockUntilCollateralReturn ||
-		rules.ValidateRetainedCollateral == nil || rules.ValidateCandidate == nil {
-		return empty, fmt.Errorf("slash block store: explicit chain, activation, retention and full branch validation required")
+		rules.ValidateRetainedCollateral == nil || rules.AuthenticateStateCheckpoint == nil ||
+		rules.OpenSlashReplay == nil || rules.AuthorityFork == nil {
+		return empty, fmt.Errorf("slash block store: explicit chain, activation, retained collateral, authenticated checkpoint, isolated replay, and authority fork required")
 	}
 	if proof.First.Height == 0 || proof.First.Height != proof.Second.Height {
 		return empty, fmt.Errorf("slash block store: same nonzero offense height required")
@@ -97,6 +105,10 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 		return empty, fmt.Errorf("slash block store: tip differs from canonical height index: %v", err)
 	}
 	parentHash, err := readHash(proof.First.Height - 1)
+	if err != nil {
+		return empty, err
+	}
+	checkpointHash, err := readHash(rules.ActivationHeight - 1)
 	if err != nil {
 		return empty, err
 	}
@@ -141,6 +153,23 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 	if err != nil {
 		return empty, err
 	}
+	loadCanonicalReplayBlock := func(height uint64) (slashCanonicalReplayBlock, error) {
+		var replayBlock slashCanonicalReplayBlock
+		var readErr error
+		replayBlock.hash, readErr = readHash(height)
+		if readErr != nil {
+			return replayBlock, readErr
+		}
+		replayBlock.block, readErr = readBody(replayBlock.hash)
+		if readErr != nil {
+			return slashCanonicalReplayBlock{}, readErr
+		}
+		replayBlock.parentHash, readErr = readHash(height - 1)
+		if readErr != nil {
+			return slashCanonicalReplayBlock{}, readErr
+		}
+		return replayBlock, nil
+	}
 	epoch := proof.First.Height / core.EpochLength
 	rawCommittee, err := get(finalityCommitteeKey(epoch))
 	if err != nil {
@@ -153,20 +182,45 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 	if err := validateFinalityCommitteeSnapshot(committee, epoch); err != nil {
 		return empty, err
 	}
+	replayAttempted := false
+	var authenticatedCheckpoint *core.SlashStateCheckpoint
 	return core.VerifySlashBlockProof(proof, core.SlashBlockContext{
 		Genesis: rules.Genesis, ActivationHeight: rules.ActivationHeight,
 		InclusionHeight: tipHeight + 1, InclusionParentHash: tipIndex,
-		Retention: rules.Retention, ValidateRetainedCollateral: rules.ValidateRetainedCollateral,
-		Parent: parent.Header, ParentHash: parentHash, CanonicalHash: anchorHash,
+		Retention: rules.Retention, CheckpointHash: checkpointHash,
+		ValidateRetainedCollateral: rules.ValidateRetainedCollateral,
+		Parent:                     parent.Header, ParentHash: parentHash, CanonicalHash: anchorHash,
 		Committee: committee.Validators, AuthorityFork: rules.AuthorityFork,
+		ValidateStateCheckpoint: func(checkpointHeight uint64, gotCheckpointHash crypto.Hash32, activationHeight uint64) error {
+			if checkpointHeight != rules.ActivationHeight-1 ||
+				gotCheckpointHash != checkpointHash || activationHeight != rules.ActivationHeight {
+				return fmt.Errorf("slash block store: replay checkpoint boundary differs from canonical activation parent")
+			}
+			checkpoint, err := rules.AuthenticateStateCheckpoint(checkpointHeight, checkpointHash, activationHeight)
+			if err != nil {
+				return err
+			}
+			stateRoot, rootErr := core.ComputeSlashStateRoot(checkpoint.Sections)
+			if checkpoint.Version != core.SlashStateCheckpointVersion ||
+				checkpoint.Genesis != rules.Genesis || checkpoint.ActivationHeight != activationHeight ||
+				checkpoint.Height != checkpointHeight || checkpoint.BlockHash != checkpointHash ||
+				checkpoint.StateRoot == (crypto.Hash32{}) || rootErr != nil || stateRoot != checkpoint.StateRoot {
+				return fmt.Errorf("slash block store: authenticated checkpoint differs from canonical replay boundary")
+			}
+			authenticatedCheckpoint = &checkpoint
+			return nil
+		},
 		ValidateCandidate: func(expectedParent crypto.Hash32, header core.BlockHeader) error {
+			if expectedParent != parentHash {
+				return fmt.Errorf("slash block store: candidate parent differs from pinned canonical parent")
+			}
 			hash := header.Hash()
 			candidate, err := readCandidateBody(header, hash)
 			if err != nil {
 				return err
 			}
 			authority := rules.AuthorityFork.Authority(header.ValidatorPub, header.Height)
-			if expectedParent != parentHash || candidate.Header.Hash() != header.Hash() ||
+			if candidate.Header.Hash() != header.Hash() ||
 				candidate.Header.Version != header.Version || candidate.Header.WitnessRoot != header.WitnessRoot ||
 				!bytes.Equal(candidate.Header.Signature, header.Signature) {
 				return fmt.Errorf("slash block store: candidate body differs from authenticated header")
@@ -174,13 +228,28 @@ func (d *DB) VerifyPendingSlashBlockProof(proof core.SlashBlockProof, rules Slas
 			if err := candidate.Validate(authority); err != nil {
 				return fmt.Errorf("slash block store: invalid candidate body: %w", err)
 			}
-			// Read an owned parent for each callback so callback mutation cannot
-			// alter the next branch's input or the immutable snapshot.
-			ownedParent, err := readBody(parentHash)
+			if replayAttempted {
+				return nil
+			}
+			replayAttempted = true
+			first, err := readCandidateBody(proof.First, proof.First.Hash())
 			if err != nil {
 				return err
 			}
-			return rules.ValidateCandidate(ownedParent, candidate)
+			second, err := readCandidateBody(proof.Second, proof.Second.Hash())
+			if err != nil {
+				return err
+			}
+			if authenticatedCheckpoint == nil {
+				return fmt.Errorf("slash block store: authenticated replay checkpoint unavailable")
+			}
+			d.slashReplayMu.Lock()
+			defer d.slashReplayMu.Unlock()
+			return replaySlashBranches(
+				*authenticatedCheckpoint, proof.First.Height, parentHash,
+				rules.AuthorityFork, loadCanonicalReplayBlock,
+				[2]core.Block{first, second}, rules.OpenSlashReplay,
+			)
 		},
 	})
 }

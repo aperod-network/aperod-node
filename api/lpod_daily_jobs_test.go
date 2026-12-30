@@ -109,16 +109,16 @@ func TestDailyJobPrecomputesBeforeClosingWitnessAndFinalizesAfterIt(t *testing.T
 	db, s, path, _ := makeDailyAuditBenchmarkFixtureWithTail(t, 2, 0, 0, 1, 0, 0, 1)
 	defer func() { _ = db.Close() }()
 
-	earlyHash, found, err := db.GetCanonicalHash(2)
+	earlyHash, found, err := db.GetCanonicalHash(3)
 	if err != nil || !found {
 		t.Fatalf("load pre-close certificate hash: found=%v err=%v", found, err)
 	}
-	closingHash, found, err := db.GetCanonicalHash(3)
+	closingHash, found, err := db.GetCanonicalHash(4)
 	if err != nil || !found {
 		t.Fatalf("load closing witness hash: found=%v err=%v", found, err)
 	}
 	earlyCertificate, err := json.Marshal(store.FinalityCertificate{
-		Version: 1, Height: 2, BlockHash: earlyHash,
+		Version: 1, Height: 3, BlockHash: earlyHash,
 		Votes: []store.FinalityVote{{Signature: []byte{1}}},
 	})
 	if err != nil {
@@ -144,11 +144,11 @@ func TestDailyJobPrecomputesBeforeClosingWitnessAndFinalizesAfterIt(t *testing.T
 	}
 	s.SetStore(db)
 	persistedCertificate, err := db.LoadFinalityCertificate()
-	if err != nil || persistedCertificate == nil || persistedCertificate.Height != 2 ||
+	if err != nil || persistedCertificate == nil || persistedCertificate.Height != 3 ||
 		persistedCertificate.BlockHash != earlyHash {
 		t.Fatalf("pre-close certificate fixture was not persisted: cert=%+v err=%v", persistedCertificate, err)
 	}
-	oracleHeight, oracleHash := uint64(2), earlyHash
+	oracleHeight, oracleHash := uint64(3), earlyHash
 	s.SetLPoDConfig(nil, func(height uint64, hash crypto.Hash32) bool {
 		ok := height == oracleHeight && hash == oracleHash
 		if !ok {
@@ -167,12 +167,12 @@ func TestDailyJobPrecomputesBeforeClosingWitnessAndFinalizesAfterIt(t *testing.T
 	}
 
 	if err := db.SaveFinalityCertificate(store.FinalityCertificate{
-		Version: 1, Height: 3, BlockHash: closingHash,
+		Version: 1, Height: 4, BlockHash: closingHash,
 		Votes: []store.FinalityVote{{Signature: []byte{1}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	oracleHeight, oracleHash = 3, closingHash
+	oracleHeight, oracleHash = 4, closingHash
 	for attempt := 0; attempt < 4; attempt++ {
 		s.runDailyJobBatch(context.Background())
 		j, err = s.loadDailyJob()

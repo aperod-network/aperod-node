@@ -34,10 +34,10 @@ func TestLPoDAuditDailyFailsClosed(t *testing.T) {
 		wantReason        string
 	}{
 		{name: "missing exact row", certificateHeight: 4, wantReason: "exact block audit record missing"},
-		{name: "certificate before closing witness with missing audit row", certificateHeight: 2, wantReason: "exact block audit record missing"},
+		{name: "certificate before closing witness with missing audit row", certificateHeight: 3, wantReason: "exact block audit record missing"},
 		{name: "same-height certificate reorg", certificateHeight: 4, reorg: true, wantReason: "not canonical"},
 		{name: "pruned body", certificateHeight: 4, prune: true, wantReason: "metadata is unavailable"},
-		{name: "partial first day", certificateHeight: 4, markerHeight: 2, wantReason: "starts after the interval opening"},
+		{name: "partial first day", certificateHeight: 4, markerHeight: 3, wantReason: "starts after the interval opening"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, db, hashes, path := dailyAuditFixture(t, tc.markerHeight)
@@ -141,6 +141,13 @@ func TestLPoDAuditDailyCompletesWithCertifiedDescendant(t *testing.T) {
 	if body["funding"] == nil || body["certificate"] == nil {
 		t.Fatalf("funding and certificate identities are required: %#v", body)
 	}
+	anchor, _ := body["opening_anchor"].(map[string]interface{})
+	witness, _ := body["closing_witness"].(map[string]interface{})
+	if anchor["height"] != float64(11) || coverage["first_height"] != float64(12) ||
+		coverage["last_height"] != float64(13) || witness["height"] != float64(14) {
+		t.Fatalf("expected (start, end] settlement bounds anchor=11 included=12..13 witness=14, got anchor=%v coverage=%v witness=%v",
+			anchor, coverage, witness)
+	}
 }
 
 func TestLPoDAuditDailyFailsClosedOnRegistryEvidenceGaps(t *testing.T) {
@@ -176,11 +183,11 @@ func TestLPoDAuditDailyFailsClosedOnRegistryEvidenceGaps(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.deleteNext {
-				if err := fixtureDB.Delete(append([]byte("lpod/block-audit/v3/"), hashes[12][:]...), nil); err != nil {
+				if err := fixtureDB.Delete(append([]byte("lpod/block-audit/v3/"), hashes[13][:]...), nil); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				key := append([]byte("lpod/block-audit/v3/"), hashes[11][:]...)
+				key := append([]byte("lpod/block-audit/v3/"), hashes[12][:]...)
 				raw, err := fixtureDB.Get(key, nil)
 				if err != nil {
 					t.Fatal(err)
@@ -230,7 +237,7 @@ func TestLPoDAuditDailyFailsClosedOnRegistryEvidenceGaps(t *testing.T) {
 
 func TestLPoDAuditDailyAllowsCanonicalTipNewerThanCertificate(t *testing.T) {
 	srv, db, hashes, _ := dailyAuditCompleteFixture(t)
-	certHeight, certHash := uint64(13), hashes[13]
+	certHeight, certHash := uint64(14), hashes[14]
 	if err := db.SaveFinalityCertificate(store.FinalityCertificate{
 		Version: 1, Height: certHeight, BlockHash: certHash,
 		Votes: []store.FinalityVote{{Signature: []byte{1}}},
@@ -696,12 +703,12 @@ func dailyAuditCompleteFixture(t *testing.T) (*api.Server, *store.DB, []crypto.H
 	end := time.Date(closeDate.Year(), closeDate.Month(), closeDate.Day(), 20, 0, 0, 0, location).UnixNano()
 	startDate := closeDate.AddDate(0, 0, -1)
 	start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 20, 0, 0, 0, location).UnixNano()
-	timestamps := make([]int64, 15)
+	timestamps := make([]int64, 16)
 	for height := 0; height <= 10; height++ {
 		timestamps[height] = start - int64(11-height)*int64(time.Second)
 	}
-	timestamps[11], timestamps[12], timestamps[13], timestamps[14] =
-		start, end-1, end, end+int64(time.Second)
+	timestamps[11], timestamps[12], timestamps[13], timestamps[14], timestamps[15] =
+		start, end-1, end, end+int64(time.Second), end+2*int64(time.Second)
 	var parent crypto.Hash32
 	blocks := make([]*core.Block, len(timestamps))
 	checkpoints := make([]*store.LPoDCheckpoint, len(timestamps))
@@ -772,7 +779,7 @@ func dailyAuditCompleteFixture(t *testing.T) (*api.Server, *store.DB, []crypto.H
 		put(key, checkpoint)
 	}
 	zero := uint64(0)
-	for _, height := range []int{11, 12} {
+	for _, height := range []int{11, 12, 13} {
 		block, checkpoint := blocks[height], checkpoints[height]
 		before := checkpoints[height-1]
 		registry := &core.RegistrySnapshot{Validators: map[string]*core.ValidatorEntry{}}
