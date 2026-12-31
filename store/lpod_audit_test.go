@@ -129,6 +129,7 @@ func TestAuditLPoDBodyCoverageReadOnly(t *testing.T) {
 			}
 			if report == nil {
 				t.Fatal("expected report")
+				return
 			}
 			if report.Complete != tt.wantComplete || report.CheckedBlocks != tt.wantChecked ||
 				report.CoinbaseOutputs != tt.wantOutputs {

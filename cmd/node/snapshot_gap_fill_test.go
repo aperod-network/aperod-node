@@ -128,6 +128,7 @@ func TestReplayPostSnapshotGap_OutputAdded(t *testing.T) {
 	u := utxos.Get(mintTxHash, 0)
 	if u == nil {
 		t.Fatal("admin-mint UTXO not found in UTXO set after gap-fill")
+		return
 	}
 	if u.OneTimePub != mintPub {
 		t.Errorf("OneTimePub: want %x, got %x", mintPub, u.OneTimePub)
@@ -357,6 +358,7 @@ func TestReplayPostSnapshotGap_SnapshotUTXOSpentInGap(t *testing.T) {
 	gapSnap := findLatestSnapshot(dir, 2, silentLog())
 	if gapSnap == nil {
 		t.Fatal("findLatestSnapshot returned nil")
+		return
 	}
 	utxosOnRestart.RestoreFromSnapshot(gapSnap.UTXOs)
 
@@ -475,6 +477,7 @@ func TestReplayPostSnapshotGap_FailureAtomicity(t *testing.T) {
 	gapSnap := findLatestSnapshot(dir, 2, silentLog())
 	if gapSnap == nil {
 		t.Fatal("findLatestSnapshot returned nil")
+		return
 	}
 	snapUTXOs := gapSnap.UTXOs // save original snapshot contents for later restore
 	utxosOnRestart.RestoreFromSnapshot(snapUTXOs)
@@ -694,6 +697,7 @@ func TestSnapshotGapFill_EndToEnd(t *testing.T) {
 	gapSnap := findLatestSnapshot(dir, 2, silentLog())
 	if gapSnap == nil {
 		t.Fatal("findLatestSnapshot returned nil — height-1 snapshot not found")
+		return
 	}
 	if gapSnap.TipHeight != 1 {
 		t.Fatalf("findLatestSnapshot: expected TipHeight=1, got %d", gapSnap.TipHeight)
@@ -728,6 +732,7 @@ func TestSnapshotGapFill_EndToEnd(t *testing.T) {
 	u := utxosOnRestart.Get(mintTxHash, 0)
 	if u == nil {
 		t.Fatal("admin-mint UTXO not found after gap-fill — restart would show 0 in circulation")
+		return
 	}
 	if u.OneTimePub != mintPub {
 		t.Errorf("OneTimePub: want %x, got %x", mintPub, u.OneTimePub)

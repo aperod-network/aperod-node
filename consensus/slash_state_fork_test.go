@@ -102,7 +102,7 @@ func TestSlashReplayRunsOutsideBlockAcceptanceAndStops(t *testing.T) {
 	cancel()
 	close(resume)
 	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled replay: %v", err)
+		t.Fatalf("canceled replay: %v", err)
 	}
 }
 

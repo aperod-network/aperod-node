@@ -86,6 +86,7 @@ func TestRollbackBlock_FullDecoyPool(t *testing.T) {
 	aliceUTXO := utxos.Get(cb0Hash, 0)
 	if aliceUTXO == nil {
 		t.Fatal("Alice's coinbase UTXO not found after block 0")
+		return
 	}
 
 	// ── Saturate the decoy pool with 3 dummy entries ──────────────────────────

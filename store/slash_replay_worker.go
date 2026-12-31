@@ -53,7 +53,7 @@ func NewSlashReplayWorker(root string, limits SlashReplayLimits) (*SlashReplayWo
 }
 
 // Start launches job and returns at once. The channel receives exactly one
-// result after the job's temporary directory has been removed. Cancelling ctx
+// result after the job's temporary directory has been removed. Canceling ctx
 // stops the job at its next guard poll.
 func (w *SlashReplayWorker) Start(ctx context.Context, job SlashReplayJob) (<-chan error, error) {
 	if job == nil {

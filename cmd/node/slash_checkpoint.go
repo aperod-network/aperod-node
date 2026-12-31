@@ -75,7 +75,7 @@ func (r slashCheckpointRequest) capture(
 // --assemble-slash-checkpoint <new-archive-dir> <validator-export-dir>...
 func runAssembleSlashCheckpoint(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: --assemble-slash-checkpoint <new-archive-dir> <export-dir>...")
+		return fmt.Errorf("usage: --assemble-slash-checkpoint <new-archive-dir> and one or more <export-dir> arguments")
 	}
 	checkpoint, err := consensus.AssembleSlashStateArchive(context.Background(), args[0], args[1:])
 	if err != nil {

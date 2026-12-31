@@ -3,7 +3,7 @@ package store
 // Deterministic per-domain serialization of the consensus state at one tip.
 //
 // Every key of the node database is assigned to exactly one of the checkpoint
-// domains or to the explicit list of node-local data. An unrecognised key
+// domains or to the explicit list of node-local data. An unrecognized key
 // aborts the export, so a new state namespace cannot be silently left out of
 // the certified root.
 

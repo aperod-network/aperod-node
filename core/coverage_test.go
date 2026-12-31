@@ -63,6 +63,7 @@ func TestChain_Genesis(t *testing.T) {
 	g := chain.Genesis()
 	if g == nil {
 		t.Fatal("Genesis() must not be nil")
+		return
 	}
 	if g.Header.Height != 0 {
 		t.Errorf("genesis height = %d, want 0", g.Header.Height)

@@ -14,5 +14,5 @@ func identifyFile(info fs.FileInfo) (fileIdentity, bool) {
 	if !ok {
 		return fileIdentity{}, false
 	}
-	return fileIdentity{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}, true // #nosec G115 -- identity only
+	return fileIdentity{dev: stat.Dev, ino: stat.Ino}, true
 }

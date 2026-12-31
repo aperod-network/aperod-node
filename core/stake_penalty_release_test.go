@@ -19,6 +19,7 @@ func schedulePenaltyCollateralRelease(
 	entry := registry.validators[public.Hex()]
 	if entry == nil {
 		t.Fatal("validator entry missing")
+		return
 	}
 	entry.Status = ValidatorExited
 	entry.StakeNAPR = 0
@@ -29,6 +30,7 @@ func schedulePenaltyCollateralRelease(
 		u := utxos.GetStaked(entry.CollateralLots[i].TxHash, entry.CollateralLots[i].OutputIndex)
 		if u == nil {
 			t.Fatal("fixture collateral is not staked")
+			return
 		}
 		entry.CollateralLots[i].MigrationVersion = 2
 		entry.CollateralLots[i].RecoveryOneTimePub = u.OneTimePub

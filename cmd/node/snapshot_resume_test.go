@@ -394,6 +394,7 @@ func TestFindLatestSnapshot_CorruptPrimaryRecoveredFromPrev(t *testing.T) {
 	// ── Assertion 1: a snapshot was returned (not nil).
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil — expected recovery from prev-backup at height 50")
+		return
 	}
 
 	// ── Assertion 2: the recovered snapshot is at the right height.
@@ -701,6 +702,7 @@ func TestFindLatestSnapshot_BothCorrupt(t *testing.T) {
 	// ── Assertion 2: function returned the next-lower valid checkpoint (height 50).
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil — expected fallback to height 50")
+		return
 	}
 	if got.TipHeight != 50 {
 		t.Errorf("fallback snapshot TipHeight = %d, want 50", got.TipHeight)
@@ -903,6 +905,7 @@ func TestRecoverTip_RelaxedHashFallback(t *testing.T) {
 	// ── Assertion 2: snapshot is non-nil.
 	if got == nil {
 		t.Fatalf("loadStartupSnapshotWithFallback returned nil snapshot\nlog:\n%s", logBuf.String())
+		return
 	}
 
 	// ── Assertion 3: the relaxed flag is set.
@@ -1028,6 +1031,7 @@ func TestDoubleKillMidDeltaScan_CheckpointSurvives(t *testing.T) {
 	if found == nil {
 		t.Fatalf("findLatestSnapshot returned nil after double-kill — expected checkpoint at height %d\nlog:\n%s",
 			checkpointAt, logBuf2.String())
+		return
 	}
 	if found.TipHeight != uint64(checkpointAt) {
 		t.Errorf("findLatestSnapshot returned height %d, want %d\nlog:\n%s",
@@ -1618,6 +1622,7 @@ func TestFindLatestSnapshot_MultipleCheckpoints(t *testing.T) {
 	got := findLatestSnapshot(dir, 180_000, nil)
 	if got == nil {
 		t.Fatal("findLatestSnapshot(180000) = nil, want height 150000")
+		return
 	}
 	if got.TipHeight != 150_000 {
 		t.Errorf("findLatestSnapshot(180000).TipHeight = %d, want 150000", got.TipHeight)

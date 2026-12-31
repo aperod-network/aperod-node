@@ -46,6 +46,7 @@ func TestChainConfigurableWindowSmall(t *testing.T) {
 	tip := chain.Tip()
 	if tip == nil {
 		t.Fatal("chain has no tip")
+		return
 	}
 	wantTip := window + 5
 	if tip.Header.Height != wantTip {

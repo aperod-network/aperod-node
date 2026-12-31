@@ -11,6 +11,7 @@ import (
 	"github.com/aperod/aperod/crypto"
 )
 
+// SlashStateCheckpointVersion identifies the canonical v1 slash-state checkpoint format.
 const (
 	SlashStateCheckpointVersion    uint8 = 1
 	slashStateCheckpointDomain           = "aperod/slash-state-checkpoint/v1"

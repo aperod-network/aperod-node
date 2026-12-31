@@ -148,6 +148,7 @@ func TestBackup_SameHeightOverwrite(t *testing.T) {
 	prevSnap := tryLoadSnapshotFile(prevPath(dir, 500), 500)
 	if prevSnap == nil {
 		t.Fatal("prev backup at height 500 is unreadable")
+		return
 	}
 	if prevSnap.TxTotal != 111 {
 		t.Errorf("prev backup TxTotal=%d, want 111 (original primary data, not new data %d)",
@@ -249,6 +250,7 @@ func TestSaveSnapshot_PrevCopyFailureAbortsRename(t *testing.T) {
 	gotSnap := tryLoadSnapshotFile(primaryH10, 10)
 	if gotSnap == nil {
 		t.Fatal("primary at height 10 is unreadable after failed overwrite")
+		return
 	}
 	if gotSnap.TxTotal != orig.TxTotal {
 		t.Errorf("primary TxTotal=%d after failed overwrite, want %d (original data)",
@@ -299,6 +301,7 @@ func TestFindLatestSnapshot_IgnoresPrevFiles(t *testing.T) {
 	got := findLatestSnapshot(dir, 2000, nil)
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil, want height 100")
+		return
 	}
 	if got.TipHeight != 100 {
 		t.Errorf("findLatestSnapshot returned height %d, want 100 (prev files must be ignored)",
@@ -330,6 +333,7 @@ func TestFindLatestSnapshot_PicksUpOrphanedPrevBackup(t *testing.T) {
 	got := findLatestSnapshot(dir, 2000000, nil)
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil, want height 973102")
+		return
 	}
 	if got.TipHeight != 973102 {
 		t.Errorf("findLatestSnapshot returned height %d, want 973102 "+
@@ -361,6 +365,7 @@ func TestFindLatestSnapshot_PrimaryPreferredOverPrev(t *testing.T) {
 	got := findLatestSnapshot(dir, 2000, nil)
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil, want height 500")
+		return
 	}
 	if got.TipHeight != 500 {
 		t.Errorf("height: got %d, want 500", got.TipHeight)
@@ -393,6 +398,7 @@ func TestFindLatestSnapshot_PrevAboveLimitSkipped(t *testing.T) {
 	got := findLatestSnapshot(dir, 500, nil)
 	if got == nil {
 		t.Fatal("findLatestSnapshot returned nil, want height 100")
+		return
 	}
 	if got.TipHeight != 100 {
 		t.Errorf("findLatestSnapshot returned height %d, want 100 "+

@@ -142,6 +142,7 @@ func TestUTXOSet_AddGet(t *testing.T) {
 	got := s.Get(u.TxHash, 0)
 	if got == nil {
 		t.Fatal("Get returned nil after Add")
+		return
 	}
 	if got.TxHash != u.TxHash {
 		t.Fatal("TxHash mismatch")

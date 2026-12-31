@@ -116,6 +116,7 @@ func TestMigration_V1PrimaryLoaded(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("expected non-nil snapshot, got nil")
+		return
 	}
 	if got.TipHeight != h {
 		t.Errorf("TipHeight: got %d want %d", got.TipHeight, h)
@@ -151,6 +152,7 @@ func TestMigration_V1PrevFallback(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("expected non-nil snapshot from v1 prev-backup, got nil")
+		return
 	}
 	if got.TipHeight != h {
 		t.Errorf("TipHeight: got %d want %d", got.TipHeight, h)
@@ -185,6 +187,7 @@ func TestMigration_V1PrevFallback_CorruptPrimary(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("expected non-nil snapshot from v1 prev-backup, got nil")
+		return
 	}
 	if got.TipHeight != h {
 		t.Errorf("TipHeight: got %d want %d", got.TipHeight, h)

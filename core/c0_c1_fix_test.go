@@ -818,6 +818,7 @@ func TestC0_ApplyBlockPopulatesRingMemberIndex(t *testing.T) {
 	got := utxos.GetByPubKey(pub)
 	if got == nil {
 		t.Fatal("ApplyBlock did not populate byPubKey: GetByPubKey returned nil for a UTXO added via block replay (startup restart bug)")
+		return
 	}
 	if got.AmountCommit != commit {
 		t.Fatalf("byPubKey entry has wrong AmountCommit: got %x, want %x", got.AmountCommit[:8], commit[:8])

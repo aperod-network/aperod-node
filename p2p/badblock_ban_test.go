@@ -3399,6 +3399,7 @@ func TestBadBlockBan_RoguePeerBanEventAndDialBlocked(t *testing.T) {
 	}
 	if ev == nil {
 		t.Fatalf("no BanEvent recorded for rogue IP %q; events: %+v", peerIP, events)
+		return
 	}
 	if ev.Violations != threshold {
 		t.Errorf("BanEvent.Violations = %d, want %d", ev.Violations, threshold)

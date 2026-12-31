@@ -13,6 +13,26 @@ import (
 	"github.com/aperod/aperod/crypto"
 )
 
+func TestSlashCheckpointUint64FromInt64RejectsNegative(t *testing.T) {
+	if _, err := slashCheckpointUint64FromInt64(-1); err == nil {
+		t.Fatal("negative byte count was accepted")
+	}
+	for _, test := range []struct {
+		value int64
+		want  uint64
+	}{
+		{value: 0, want: 0},
+		{value: 1, want: 1},
+		{value: 1 << 20, want: 1 << 20},
+	} {
+		got, err := slashCheckpointUint64FromInt64(test.value)
+		if err != nil || got != test.want {
+			t.Fatalf("checked conversion of %d = %d, %v; want %d",
+				test.value, got, err, test.want)
+		}
+	}
+}
+
 func slashArchiveFixture(t *testing.T) (
 	core.SlashStateCheckpoint,
 	[]crypto.ValidatorPubKey,
@@ -150,6 +170,48 @@ func TestSlashStateCheckpointArchiveRejectsInvalidInputWithoutLeavingDirectory(t
 	}
 	if _, statErr := os.Lstat(path); !os.IsNotExist(statErr) {
 		t.Fatalf("incomplete archive remains after failed write: stat err=%v", statErr)
+	}
+}
+
+func TestSlashStateCheckpointArchiveRejectsSymlinkedArchiveAndSection(t *testing.T) {
+	checkpoint, committee, payloads, _ := slashArchiveFixture(t)
+	path := filepath.Join(t.TempDir(), "anchor-100")
+	if err := saveSlashStateCheckpointArchive(
+		func(string) (uint64, error) { return 1 << 40, nil },
+		context.Background(), path, checkpoint, checkpoint.Genesis,
+		checkpoint.ActivationHeight, checkpoint.BlockHash, committee, 666_667, payloads,
+	); err != nil {
+		t.Fatalf("save archive: %v", err)
+	}
+
+	linkPath := filepath.Join(filepath.Dir(path), "archive-link")
+	if err := os.Symlink(path, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSlashStateCheckpointArchive(
+		linkPath, checkpoint.Genesis, checkpoint.ActivationHeight,
+		checkpoint.BlockHash, committee, 666_667,
+	); err == nil {
+		t.Fatal("symlinked archive directory was accepted")
+	}
+
+	outsideDir := t.TempDir()
+	outsidePath := filepath.Join(outsideDir, "outside.bin")
+	if err := os.WriteFile(outsidePath, []byte("outside archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sectionPath := filepath.Join(path, core.SlashStateCheckpointSections()[0]+".bin")
+	if err := os.Remove(sectionPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsidePath, sectionPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSlashStateCheckpointArchive(
+		path, checkpoint.Genesis, checkpoint.ActivationHeight,
+		checkpoint.BlockHash, committee, 666_667,
+	); err == nil {
+		t.Fatal("symlinked state section was accepted")
 	}
 }
 

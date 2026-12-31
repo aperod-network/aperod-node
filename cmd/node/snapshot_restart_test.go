@@ -912,6 +912,7 @@ func TestPrevBackupHashMismatchRejected(t *testing.T) {
 	}
 	if loaded == nil {
 		t.Fatal("loadPrevBackupSnapshot with correct hash: returned nil snapshot")
+		return
 	}
 	if loaded.TipHeight != 0 {
 		t.Errorf("loaded.TipHeight: got %d want 0", loaded.TipHeight)
@@ -1263,6 +1264,7 @@ func TestMissingPrimaryWithValidPrevReturnsNotExist(t *testing.T) {
 	// The returned snapshot must have the correct tip height and hash.
 	if loaded == nil {
 		t.Fatal("loadStartupSnapshotWithFallback: returned nil snapshot with nil error")
+		return
 	}
 	if loaded.TipHeight != tipHeight {
 		t.Errorf("loaded.TipHeight = %d, want %d", loaded.TipHeight, tipHeight)
@@ -1360,6 +1362,7 @@ func TestCorruptPrimaryFallsBackToPrev(t *testing.T) {
 	}
 	if loaded == nil {
 		t.Fatal("loadStartupSnapshotWithFallback: returned nil snapshot")
+		return
 	}
 
 	// Content must match the originally saved snapshot at height 3.

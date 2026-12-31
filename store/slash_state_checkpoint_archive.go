@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,13 @@ const (
 	slashStateCheckpointArchiveFileMode = 0o600
 	slashStateCheckpointArchiveDirMode  = 0o700
 )
+
+func slashCheckpointUint64FromInt64(value int64) (uint64, error) {
+	if value < 0 {
+		return 0, fmt.Errorf("slash checkpoint archive: negative byte count %d", value)
+	}
+	return uint64(value), nil // #nosec G115 -- negative values are rejected immediately above.
+}
 
 // SlashStateCheckpointPayload is one full canonical consensus-state
 // serialization. Reader must provide exactly Size bytes. Payloads are supplied
@@ -124,18 +132,37 @@ func saveSlashStateCheckpointArchive(
 	if err := checkBackupDiskSpace(parent, requiredDisk, freeBytes); err != nil {
 		return fmt.Errorf("slash checkpoint archive: %w", err)
 	}
-	if err := os.Mkdir(absolutePath, slashStateCheckpointArchiveDirMode); err != nil {
+	archiveName := filepath.Base(absolutePath)
+	parentRoot, err := os.OpenRoot(parent)
+	if err != nil {
+		return fmt.Errorf("slash checkpoint archive: open destination parent: %w", err)
+	}
+	defer func() {
+		if closeErr := parentRoot.Close(); closeErr != nil && err != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if err := parentRoot.Mkdir(archiveName, slashStateCheckpointArchiveDirMode); err != nil {
 		return fmt.Errorf("slash checkpoint archive: create destination (must be absent): %w", err)
 	}
 	created := true
 	defer func() {
 		if err != nil && created {
-			if cleanupErr := os.RemoveAll(absolutePath); cleanupErr != nil {
+			if cleanupErr := parentRoot.RemoveAll(archiveName); cleanupErr != nil {
 				err = fmt.Errorf("%w; remove incomplete checkpoint archive: %v", err, cleanupErr)
 			}
 		}
 	}()
-	if err := os.Chmod(absolutePath, slashStateCheckpointArchiveDirMode); err != nil {
+	archiveRoot, err := parentRoot.OpenRoot(archiveName)
+	if err != nil {
+		return fmt.Errorf("slash checkpoint archive: open created destination: %w", err)
+	}
+	defer func() {
+		if closeErr := archiveRoot.Close(); closeErr != nil && err != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if err := archiveRoot.Chmod(".", slashStateCheckpointArchiveDirMode); err != nil {
 		return fmt.Errorf("slash checkpoint archive: restrict directory permissions: %w", err)
 	}
 
@@ -151,8 +178,8 @@ func saveSlashStateCheckpointArchive(
 		if checkpoint.Sections[i].Name != payload.Name || digest == (crypto.Hash32{}) {
 			return fmt.Errorf("slash checkpoint archive: certificate section %q is not canonical", payload.Name)
 		}
-		filePath := filepath.Join(absolutePath, payload.Name+".bin")
-		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, slashStateCheckpointArchiveFileMode)
+		fileName := payload.Name + ".bin"
+		file, err := archiveRoot.OpenFile(fileName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, slashStateCheckpointArchiveFileMode)
 		if err != nil {
 			return fmt.Errorf("slash checkpoint archive: create section %q: %w", payload.Name, err)
 		}
@@ -163,7 +190,10 @@ func saveSlashStateCheckpointArchive(
 		}
 		source := slashCheckpointContextReader{ctx: ctx, reader: payload.Reader}
 		written, copyErr := io.CopyN(io.MultiWriter(file, hasher), source, int64(payload.Size))
-		if copyErr == nil && uint64(written) != payload.Size {
+		writtenBytes, countErr := slashCheckpointUint64FromInt64(written)
+		if countErr != nil {
+			copyErr = errors.Join(copyErr, countErr)
+		} else if copyErr == nil && writtenBytes != payload.Size {
 			copyErr = io.ErrShortWrite
 		}
 		if copyErr == nil {
@@ -201,8 +231,7 @@ func saveSlashStateCheckpointArchive(
 	if err != nil {
 		return err
 	}
-	manifestPath := filepath.Join(absolutePath, slashStateCheckpointArchiveManifest)
-	manifest, err := os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, slashStateCheckpointArchiveFileMode)
+	manifest, err := archiveRoot.OpenFile(slashStateCheckpointArchiveManifest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, slashStateCheckpointArchiveFileMode)
 	if err != nil {
 		return fmt.Errorf("slash checkpoint archive: create manifest: %w", err)
 	}
@@ -217,10 +246,10 @@ func saveSlashStateCheckpointArchive(
 	if err := manifest.Close(); err != nil {
 		return fmt.Errorf("slash checkpoint archive: close manifest: %w", err)
 	}
-	if err := syncCheckpointArchiveDir(absolutePath); err != nil {
+	if err := syncSlashStateCheckpointArchiveRoot(archiveRoot); err != nil {
 		return err
 	}
-	if err := syncCheckpointArchiveDir(parent); err != nil {
+	if err := syncSlashStateCheckpointArchiveRoot(parentRoot); err != nil {
 		return fmt.Errorf("slash checkpoint archive: persist parent directory entry: %w", err)
 	}
 
@@ -328,13 +357,46 @@ func OpenSlashStateCheckpointArchive(
 	expectedCanonicalHash crypto.Hash32,
 	committee []crypto.ValidatorPubKey,
 	thresholdPPM uint32,
-) (*SlashStateCheckpointArchive, error) {
-	info, err := os.Lstat(path)
+) (archive *SlashStateCheckpointArchive, retErr error) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("slash checkpoint archive: resolve archive path: %w", err)
+	}
+	absolutePath = filepath.Clean(absolutePath)
+	archiveName := filepath.Base(absolutePath)
+	if archiveName == string(os.PathSeparator) {
+		return nil, fmt.Errorf("slash checkpoint archive: archive path must name a directory below its parent")
+	}
+	parentRoot, err := os.OpenRoot(filepath.Dir(absolutePath))
+	if err != nil {
+		return nil, fmt.Errorf("slash checkpoint archive: open archive parent: %w", err)
+	}
+	defer func() {
+		if closeErr := parentRoot.Close(); closeErr != nil && retErr != nil {
+			retErr = errors.Join(retErr, closeErr)
+		}
+	}()
+	info, err := parentRoot.Lstat(archiveName)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 ||
 		info.Mode().Perm() != slashStateCheckpointArchiveDirMode {
 		return nil, fmt.Errorf("slash checkpoint archive: directory missing, unsafe, or not private: %v", err)
 	}
-	entries, err := os.ReadDir(path)
+	root, err := parentRoot.OpenRoot(archiveName)
+	if err != nil {
+		return nil, fmt.Errorf("slash checkpoint archive: open archive directory: %w", err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && retErr != nil {
+			retErr = errors.Join(retErr, closeErr)
+		}
+	}()
+	openedRootInfo, err := root.Stat(".")
+	if err != nil || !openedRootInfo.IsDir() ||
+		openedRootInfo.Mode().Perm() != slashStateCheckpointArchiveDirMode ||
+		!os.SameFile(info, openedRootInfo) {
+		return nil, fmt.Errorf("slash checkpoint archive: directory changed while opening")
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return nil, fmt.Errorf("slash checkpoint archive: list entries: %w", err)
 	}
@@ -352,15 +414,46 @@ func OpenSlashStateCheckpointArchive(
 			return nil, fmt.Errorf("slash checkpoint archive: unexpected or symlink entry %q", entry.Name())
 		}
 	}
-	manifestInfo, err := os.Lstat(filepath.Join(path, slashStateCheckpointArchiveManifest))
+	manifestInfo, err := root.Lstat(slashStateCheckpointArchiveManifest)
 	if err != nil || !manifestInfo.Mode().IsRegular() ||
 		manifestInfo.Mode().Perm() != slashStateCheckpointArchiveFileMode ||
-		manifestInfo.Size() > 1<<20 {
+		manifestInfo.Size() < 0 || manifestInfo.Size() > 1<<20 {
 		return nil, fmt.Errorf("slash checkpoint archive: manifest missing, unsafe, or oversized")
 	}
-	manifestBytes, err := os.ReadFile(filepath.Join(path, slashStateCheckpointArchiveManifest))
+	manifest, err := root.Open(slashStateCheckpointArchiveManifest)
 	if err != nil {
-		return nil, fmt.Errorf("slash checkpoint archive: read manifest: %w", err)
+		return nil, fmt.Errorf("slash checkpoint archive: open manifest: %w", err)
+	}
+	openedManifestInfo, statErr := manifest.Stat()
+	if statErr != nil || !openedManifestInfo.Mode().IsRegular() ||
+		openedManifestInfo.Mode().Perm() != slashStateCheckpointArchiveFileMode ||
+		openedManifestInfo.Size() < 0 || openedManifestInfo.Size() > 1<<20 ||
+		!os.SameFile(manifestInfo, openedManifestInfo) {
+		closeErr := manifest.Close()
+		return nil, errors.Join(
+			fmt.Errorf("slash checkpoint archive: manifest changed while opening"),
+			closeErr,
+		)
+	}
+	currentManifestInfo, lstatErr := root.Lstat(slashStateCheckpointArchiveManifest)
+	if lstatErr != nil || !currentManifestInfo.Mode().IsRegular() ||
+		!os.SameFile(openedManifestInfo, currentManifestInfo) {
+		closeErr := manifest.Close()
+		return nil, errors.Join(
+			fmt.Errorf("slash checkpoint archive: manifest changed while verifying"),
+			closeErr,
+		)
+	}
+	manifestBytes, readErr := io.ReadAll(io.LimitReader(manifest, (1<<20)+1))
+	closeErr := manifest.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("slash checkpoint archive: read manifest: %w", readErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("slash checkpoint archive: close manifest: %w", closeErr)
+	}
+	if len(manifestBytes) > 1<<20 {
+		return nil, fmt.Errorf("slash checkpoint archive: manifest grew beyond its size limit")
 	}
 	checkpoint, err := core.DecodeSlashStateCheckpoint(manifestBytes)
 	if err != nil {
@@ -372,41 +465,76 @@ func OpenSlashStateCheckpointArchive(
 	); err != nil {
 		return nil, fmt.Errorf("slash checkpoint archive: certificate verification failed: %w", err)
 	}
-	archive := &SlashStateCheckpointArchive{
+	archive = &SlashStateCheckpointArchive{
 		Checkpoint: checkpoint,
 		files:      make(map[string]*os.File, len(required)),
 		sizes:      make(map[string]int64, len(required)),
 	}
-	fail := func(openErr error) (*SlashStateCheckpointArchive, error) {
-		_ = archive.Close()
-		return nil, openErr
+	fail := func(openErr error) error {
+		if closeErr := archive.Close(); closeErr != nil {
+			openErr = errors.Join(openErr, closeErr)
+		}
+		return openErr
 	}
 	for i, name := range required {
-		filePath := filepath.Join(path, name+".bin")
-		fileInfo, err := os.Lstat(filePath)
+		fileName := name + ".bin"
+		fileInfo, err := root.Lstat(fileName)
 		if err != nil || !fileInfo.Mode().IsRegular() ||
 			fileInfo.Mode().Perm() != slashStateCheckpointArchiveFileMode ||
 			fileInfo.Size() < 0 {
-			return fail(fmt.Errorf("slash checkpoint archive: section %q missing or unsafe", name))
+			return nil, fail(fmt.Errorf("slash checkpoint archive: section %q missing or unsafe", name))
 		}
-		file, err := os.Open(filePath)
+		file, err := root.Open(fileName)
 		if err != nil {
-			return fail(fmt.Errorf("slash checkpoint archive: open section %q: %w", name, err))
+			return nil, fail(fmt.Errorf("slash checkpoint archive: open section %q: %w", name, err))
 		}
 		openedInfo, err := file.Stat()
-		if err != nil || !openedInfo.Mode().IsRegular() || openedInfo.Size() != fileInfo.Size() {
-			_ = file.Close()
-			return fail(fmt.Errorf("slash checkpoint archive: section %q changed while opening", name))
+		if err != nil || !openedInfo.Mode().IsRegular() ||
+			openedInfo.Mode().Perm() != slashStateCheckpointArchiveFileMode ||
+			openedInfo.Size() < 0 || openedInfo.Size() != fileInfo.Size() ||
+			!os.SameFile(fileInfo, openedInfo) {
+			openErr := fmt.Errorf("slash checkpoint archive: section %q changed while opening", name)
+			if closeErr := file.Close(); closeErr != nil {
+				openErr = errors.Join(openErr, closeErr)
+			}
+			return nil, fail(openErr)
 		}
-		sectionSize := uint64(openedInfo.Size())
+		currentInfo, err := root.Lstat(fileName)
+		if err != nil || !currentInfo.Mode().IsRegular() || !os.SameFile(openedInfo, currentInfo) {
+			openErr := fmt.Errorf("slash checkpoint archive: section %q changed while verifying", name)
+			if closeErr := file.Close(); closeErr != nil {
+				openErr = errors.Join(openErr, closeErr)
+			}
+			return nil, fail(openErr)
+		}
+		sectionSize, err := slashCheckpointUint64FromInt64(openedInfo.Size())
+		if err != nil {
+			if closeErr := file.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+			return nil, fail(err)
+		}
 		actual, err := core.SlashStateSectionDigestFromReader(name, sectionSize, file)
-		if err != nil || actual != checkpoint.Sections[i].Digest {
-			_ = file.Close()
-			return fail(fmt.Errorf("slash checkpoint archive: section %q failed digest verification: %v", name, err))
+		if err != nil {
+			digestErr := fmt.Errorf("slash checkpoint archive: section %q failed digest verification: %w", name, err)
+			if closeErr := file.Close(); closeErr != nil {
+				digestErr = errors.Join(digestErr, closeErr)
+			}
+			return nil, fail(digestErr)
+		}
+		if actual != checkpoint.Sections[i].Digest {
+			digestErr := fmt.Errorf("slash checkpoint archive: section %q digest mismatch", name)
+			if closeErr := file.Close(); closeErr != nil {
+				digestErr = errors.Join(digestErr, closeErr)
+			}
+			return nil, fail(digestErr)
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			_ = file.Close()
-			return fail(fmt.Errorf("slash checkpoint archive: rewind section %q: %w", name, err))
+			seekErr := fmt.Errorf("slash checkpoint archive: rewind section %q: %w", name, err)
+			if closeErr := file.Close(); closeErr != nil {
+				seekErr = errors.Join(seekErr, closeErr)
+			}
+			return nil, fail(seekErr)
 		}
 		archive.files[name] = file
 		archive.sizes[name] = openedInfo.Size()
@@ -442,17 +570,17 @@ func (a *SlashStateCheckpointArchive) Close() error {
 	return firstErr
 }
 
-func syncCheckpointArchiveDir(path string) error {
-	dir, err := os.Open(path)
+func syncSlashStateCheckpointArchiveRoot(root *os.Root) error {
+	dir, err := root.Open(".")
 	if err != nil {
 		return fmt.Errorf("slash checkpoint archive: open directory for sync: %w", err)
 	}
 	syncErr := dir.Sync()
 	closeErr := dir.Close()
-	if closeErr != nil && syncErr != nil {
-		syncErr = errors.Join(syncErr, closeErr)
-	}
 	if syncErr != nil {
+		if closeErr != nil {
+			syncErr = errors.Join(syncErr, closeErr)
+		}
 		return fmt.Errorf("slash checkpoint archive: sync directory: %w", syncErr)
 	}
 	// A successful directory Sync is the durability boundary. Do not turn a

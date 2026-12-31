@@ -15,7 +15,9 @@ const (
 	stakeSlashSettlementMagicV2   = "SSL2"
 	stakeSlashSettlementVersionV2 = byte(2)
 
-	StakeSlashPenaltyStageBase        = byte(1)
+	// StakeSlashPenaltyStageBase identifies the offense-specific base penalty.
+	StakeSlashPenaltyStageBase = byte(1)
+	// StakeSlashPenaltyStageCorrelation identifies the later correlation penalty.
 	StakeSlashPenaltyStageCorrelation = byte(2)
 )
 
@@ -236,14 +238,6 @@ func decodeStakeSlashSettlementTransactionV2(tx Transaction) (StakeSlashSettleme
 	return payload, nil
 }
 
-func validateStakeSlashSettlementOutputsV2(
-	payload StakeSlashSettlementPayloadV2,
-	tx Transaction,
-	batchCuts []stakeCollateralLotSlashCut,
-) error {
-	return validateStakeSlashSettlementOutputs(payload.legacyFields(), tx, batchCuts)
-}
-
 // BuildStakeSlashBaseSettlementTxsV2 creates deterministic V2 batches from a
 // previously verified proof and its exact inclusion-parent collateral view.
 // It only constructs transactions; consensus validation and state application
@@ -364,6 +358,8 @@ func BuildStakeSlashBaseSettlementTxsV2(
 	return txs, nil
 }
 
+// BuildStakeSlashCorrelationSettlementTxsV2 builds the deterministic
+// correlation-penalty batches for a completed base slash event.
 func (r *ValidatorRegistry) BuildStakeSlashCorrelationSettlementTxsV2(
 	eventID crypto.Hash32,
 	height uint64,

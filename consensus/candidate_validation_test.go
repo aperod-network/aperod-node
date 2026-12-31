@@ -116,6 +116,7 @@ func fundedCandidateFixture(t *testing.T) (*Engine, *store.DB, crypto.ValidatorP
 	u := utxos.Get(funding.Hash(), 0)
 	if u == nil {
 		t.Fatal("funded fixture has no spendable source")
+		return nil, nil, crypto.ValidatorPrivKey{}, core.SlashBlockProof{}, store.SlashBlockRules{}
 	}
 	opening, err := crypto.Commit(1_000*core.BaseUnitsPerAPR, blind)
 	testutil.NoError(t, err)

@@ -560,6 +560,7 @@ func TestBlockToMsg_RoundTrip(t *testing.T) {
 	recovered := p2p.MsgToBlock(sb)
 	if recovered == nil {
 		t.Fatal("MsgToBlock returned nil")
+		return
 	}
 	if recovered.Header.Height != block.Header.Height {
 		t.Errorf("height mismatch: got %d, want %d", recovered.Header.Height, block.Header.Height)

@@ -345,6 +345,7 @@ func TestIntegration_TenBlockChain(t *testing.T) {
 	tip := chain.Tip()
 	if tip == nil {
 		t.Fatal("chain.Tip() returned nil after 10 blocks")
+		return
 	}
 	if tip.Header.Height != numBlocks-1 {
 		t.Errorf("tip height = %d, want %d", tip.Header.Height, numBlocks-1)
@@ -429,6 +430,7 @@ func TestIntegration_NodeRejoin(t *testing.T) {
 	tip := slowChain.Tip()
 	if tip == nil {
 		t.Fatal("Tip() nil after rejoin")
+		return
 	}
 	if tip.Header.Height != 7 {
 		t.Errorf("tip height = %d, want 7", tip.Header.Height)

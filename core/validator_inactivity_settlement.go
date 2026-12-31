@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	validatorInactivitySettlementMagic      = "IAP1"
-	validatorInactivitySettlementVersion    = byte(1)
+	validatorInactivitySettlementMagic   = "IAP1"
+	validatorInactivitySettlementVersion = byte(1)
+	// MaxValidatorInactivitySettlementBatches bounds the wire batch count.
 	MaxValidatorInactivitySettlementBatches = 4
 )
 
@@ -71,6 +72,8 @@ type ValidatorInactivitySettlementPayload struct {
 	SourceLots      []UTXOKey
 }
 
+// ValidatorInactivityEventID derives the chain-bound identity of one validator
+// inactivity event from its genesis, validator key, epoch end, and score.
 func ValidatorInactivityEventID(
 	genesis crypto.Hash32,
 	validator crypto.ValidatorPubKey,
@@ -168,6 +171,8 @@ func EncodeValidatorInactivitySettlementExtra(p ValidatorInactivitySettlementPay
 	return out, nil
 }
 
+// DecodeValidatorInactivitySettlementExtra decodes and validates one canonical
+// inactivity-settlement payload.
 func DecodeValidatorInactivitySettlementExtra(raw []byte) (ValidatorInactivitySettlementPayload, error) {
 	const headerSize = 4 + 1 + 32 + 32 + 32 + 8*6 + 4*2 + 2
 	if len(raw) < headerSize || string(raw[:4]) != validatorInactivitySettlementMagic ||

@@ -415,8 +415,16 @@ func TestDailyJobAdvancingCertificateOracleDoesNotResetCursor(t *testing.T) {
 		if err != nil || j == nil || j.State == "failed" {
 			t.Fatalf("batch %d failed: %+v %v", batch, j, err)
 		}
-		if j.Progress.Next <= priorNext || j.Progress.Next-priorNext > dailyBatchBlocks {
-			t.Fatalf("certificate advancement reset/stalled/unbounded cursor: batch=%d before=%d after=%d", batch, priorNext, j.Progress.Next)
+		batchStart := priorNext
+		if batchStart < j.Progress.AnchorHeight {
+			// Next is an absolute height cursor; the first saved cursor includes
+			// the opening-anchor offset, not just the number of processed blocks.
+			batchStart = j.Progress.AnchorHeight
+		}
+		if j.Progress.Next <= priorNext || j.Progress.Next < batchStart ||
+			j.Progress.Next-batchStart > dailyBatchBlocks {
+			t.Fatalf("certificate advancement reset/stalled/unbounded cursor: batch=%d before=%d anchor=%d after=%d",
+				batch, priorNext, j.Progress.AnchorHeight, j.Progress.Next)
 		}
 		priorNext = j.Progress.Next
 		if j.State == "complete" {

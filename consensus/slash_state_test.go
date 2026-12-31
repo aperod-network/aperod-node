@@ -177,6 +177,7 @@ func TestSlashReplayPersistsCommitteeAtEpochBoundary(t *testing.T) {
 	testutil.NoError(t, err)
 	if snapshot == nil {
 		t.Fatal("replay did not persist the epoch committee")
+		return
 	}
 	active := e.cfg.Registry.GetActiveValidators()
 	if len(snapshot.Validators) != len(active) {
