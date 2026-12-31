@@ -86,7 +86,9 @@ func TestSlashReplayWorkerRejectsNilContextAndUnavailableWorker(t *testing.T) {
 		ran <- struct{}{}
 		return nil
 	}
-	if done, err := worker.Start(nil, job); err == nil || done != nil {
+	var nilContext context.Context
+	//lint:ignore SA1012 This test verifies that invalid nil contexts are rejected before worker startup.
+	if done, err := worker.Start(nilContext, job); err == nil || done != nil {
 		t.Fatalf("nil context accepted: done=%v err=%v", done, err)
 	}
 	if done, err := (*SlashReplayWorker)(nil).Start(context.Background(), job); err == nil || done != nil {
