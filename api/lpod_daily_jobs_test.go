@@ -51,7 +51,9 @@ func TestDailyJobRestartBudgetAndQueue(t *testing.T) {
 	}
 	s.runDailyJobBatch(context.Background())
 	j, err := s.loadDailyJob()
-	if err != nil || j.State != "queued" || j.Progress.Next == 0 || j.Progress.Next > dailyBatchBlocks {
+	if err != nil || j == nil || j.Progress == nil || j.State != "queued" ||
+		j.Progress.Next <= j.Progress.AnchorHeight ||
+		j.Progress.Next-j.Progress.AnchorHeight > dailyBatchBlocks {
 		t.Fatalf("batch did not checkpoint bounded progress: %+v %v", j, err)
 	}
 	savedNext := j.Progress.Next
