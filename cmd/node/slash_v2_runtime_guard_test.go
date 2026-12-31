@@ -15,7 +15,7 @@ func TestSlashSettlementV2StartupRequiresFullStateReplayVerifier(t *testing.T) {
 	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(0); err != nil {
 		t.Fatalf("disabled feature should not require a verifier: %v", err)
 	}
-	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(5_630_500); err == nil {
+	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(6_000_000); err == nil {
 		t.Fatal("activation with only header-level verification was accepted")
 	}
 }
@@ -26,7 +26,7 @@ func TestValidateConfigRefusesSlashV2BeforeReportingSuccess(t *testing.T) {
 	cfg.P2P.AllowedPeers = []string{strings.Repeat("a", 64)}
 	cfg.Consensus.LPoDMigrationFile = "migration.yaml"
 	cfg.Consensus.StakeCollateralMigrationV1ActivationHeight = 100
-	cfg.Consensus.StakeSlashSettlementV2ActivationHeight = 5_630_500
+	cfg.Consensus.StakeSlashSettlementV2ActivationHeight = 6_000_000
 	raw, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

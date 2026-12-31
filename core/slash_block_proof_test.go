@@ -36,11 +36,24 @@ func slashBlockFixture(t *testing.T) (crypto.ValidatorPrivKey, SlashBlockProof, 
 		}
 	}
 	p := SlashBlockProof{First: first, Second: second}
+	replacement, replacementPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := crypto.HashStr("unit-genesis")
+	authorityFork := &ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: 200,
+		Parent:   crypto.HashStr("authority-parent"),
+		Identity: public, Replacement: replacementPub,
+		RegistrySHA256: crypto.HashStr("authority-registry"),
+	}
+	authorityFork.Possession = authoritySign(t, replacement, authorityFork.Message())
 	c := SlashBlockContext{
-		Genesis: crypto.HashStr("unit-genesis"), ActivationHeight: 100,
+		Genesis: genesis, ActivationHeight: 100,
 		InclusionHeight: 101, Retention: SlashBlockUntilCollateralReturn, Parent: parent,
 		InclusionParentHash: first.Hash(),
 		CheckpointHash:      crypto.HashStr("unit-checkpoint"),
+		AuthorityFork:       authorityFork,
 		// Unit boundary control only: funded retention and monetary settlement
 		// must be independently authenticated by the integration caller.
 		ValidateRetainedCollateral: func(hash crypto.Hash32, height uint64, validator crypto.ValidatorPubKey, offense uint64) error {
@@ -131,6 +144,7 @@ func TestSlashBlockProofRequiresTrustedHistoryAndPolicy(t *testing.T) {
 		{"unknown-retention", func(_ *SlashBlockProof, c *SlashBlockContext) { c.Retention = 2 }},
 		{"no-retention-validator", func(_ *SlashBlockProof, c *SlashBlockContext) { c.ValidateRetainedCollateral = nil }},
 		{"no-inclusion-parent", func(_ *SlashBlockProof, c *SlashBlockContext) { c.InclusionParentHash = crypto.Hash32{} }},
+		{"no-authority-fork", func(_ *SlashBlockProof, c *SlashBlockContext) { c.AuthorityFork = nil }},
 		{"wrong-immediate-inclusion-parent", func(_ *SlashBlockProof, c *SlashBlockContext) { c.InclusionParentHash[0] ^= 1 }},
 		{"same-height", func(_ *SlashBlockProof, c *SlashBlockContext) { c.InclusionHeight = 100 }},
 		{"future-height", func(_ *SlashBlockProof, c *SlashBlockContext) { c.InclusionHeight = 99 }},

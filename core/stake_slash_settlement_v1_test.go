@@ -219,11 +219,26 @@ func makeSlashSettlementFixture(t *testing.T, lotAmounts []uint64) (
 		t.Fatal(err)
 	}
 	proof = SlashBlockProof{First: first, Second: second}
+	replacementPriv, replacementPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityFork := &ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: 100,
+		Parent:   crypto.HashStr("settlement-test-authority-parent"),
+		Identity: valPub, Replacement: replacementPub,
+		RegistrySHA256: crypto.HashStr("settlement-test-authority-registry"),
+	}
+	authorityFork.Possession, err = replacementPriv.Sign(authorityFork.Message())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	registry.SetSlashProofVerifier(func(p SlashBlockProof, inclusionHeight uint64) (VerifiedSlashBlockProof, error) {
 		return VerifySlashBlockProof(p, SlashBlockContext{
 			Genesis:             genesis,
 			ActivationHeight:    12,
+			AuthorityFork:       authorityFork,
 			InclusionHeight:     inclusionHeight,
 			Retention:           SlashBlockUntilCollateralReturn,
 			InclusionParentHash: first.Hash(),

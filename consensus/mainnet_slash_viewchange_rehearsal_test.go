@@ -264,10 +264,25 @@ func TestLegacySlashSettlementSyntheticLifecycleAndViewChange(t *testing.T) {
 	if bytes.Compare(committee[0], committee[1]) > 0 {
 		committee[0], committee[1] = committee[1], committee[0]
 	}
+	replacementPriv, replacementPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: mainnetGenesis, Height: slashActivation,
+		Parent:   crypto.HashStr("rehearsal-authority-parent"),
+		Identity: valPub, Replacement: replacementPub,
+		RegistrySHA256: crypto.HashStr("rehearsal-authority-registry"),
+	}
+	authorityFork.Possession, err = replacementPriv.Sign(authorityFork.Message())
+	if err != nil {
+		t.Fatal(err)
+	}
 	reloadedReg.SetSlashProofVerifier(func(p core.SlashBlockProof, inclusionHeight uint64) (core.VerifiedSlashBlockProof, error) {
 		return core.VerifySlashBlockProof(p, core.SlashBlockContext{
 			Genesis: mainnetGenesis, ActivationHeight: slashActivation - 1, InclusionHeight: inclusionHeight,
-			Retention: core.SlashBlockUntilCollateralReturn, InclusionParentHash: first.Hash(),
+			AuthorityFork: authorityFork,
+			Retention:     core.SlashBlockUntilCollateralReturn, InclusionParentHash: first.Hash(),
 			CheckpointHash:             crypto.HashStr("rehearsal-checkpoint"),
 			ValidateRetainedCollateral: func(crypto.Hash32, uint64, crypto.ValidatorPubKey, uint64) error { return nil },
 			ValidateStateCheckpoint:    func(uint64, crypto.Hash32, uint64) error { return nil },
