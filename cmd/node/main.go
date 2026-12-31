@@ -1090,6 +1090,12 @@ func run() error {
 		return err
 	}
 
+	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(
+		cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+	); err != nil {
+		return err
+	}
+
 	// ── 2. Setup logger ───────────────────────────────────────────────────────
 	level := slog.LevelInfo
 	switch cfg.LogLevel {
@@ -2163,12 +2169,6 @@ func run() error {
 			); err != nil {
 				return err
 			}
-			// This header-only verifier supports history/detection but deliberately
-			// cannot authorize monetary settlement. A full checkpoint-and-body
-			// replay verifier must be wired before V2 settlement can be activated.
-			registry.SetSlashProofVerifier(db.SlashHeaderVerifier(
-				lpodMigration.Genesis, cfg.Consensus.StakeSlashSettlementV2ActivationHeight, authorityFork,
-			))
 		}
 		// InitFromGenesis is idempotent (!exists guard), so NewEngine's later
 		if authorityFork != nil {
@@ -3117,9 +3117,6 @@ func run() error {
 		return fmt.Errorf("development fund startup safety: %w", err)
 	}
 	var slashProofVerifier func(core.SlashBlockProof, uint64) (core.VerifiedSlashBlockProof, error)
-	if activation := cfg.Consensus.StakeSlashSettlementV2ActivationHeight; activation != 0 && lpodMigration != nil {
-		slashProofVerifier = db.SlashHeaderVerifier(lpodMigration.Genesis, activation, authorityFork)
-	}
 	slashCheckpoint, err := parseSlashCheckpointRequest(
 		os.Getenv(envSlashCheckpointActivation), os.Getenv(envSlashCheckpointDir))
 	if err != nil {

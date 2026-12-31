@@ -64,6 +64,24 @@ func captureRoot(t *testing.T, e *Engine) (*store.SlashStateExport, string, cryp
 	return export, dir, root
 }
 
+func TestSlashStateRestorerRequiresFullReplayVerifierBeforeLoading(t *testing.T) {
+	restorer := SlashStateRestorer{
+		Rules:   Config{StakeSlashSettlementV2ActivationHeight: 6_542_500},
+		WorkDir: t.TempDir(),
+	}
+	loaded := false
+	_, err := restorer.start(func(string) (*store.DB, store.SlashStateMemory, error) {
+		loaded = true
+		return nil, store.SlashStateMemory{}, nil
+	})
+	if err == nil {
+		t.Fatal("V2 replay started without full candidate-body verification")
+	}
+	if loaded {
+		t.Fatal("V2 replay touched the checkpoint before checking verifier capability")
+	}
+}
+
 func TestSlashStateExportRestoreReplayMatchesLiveNode(t *testing.T) {
 	e, _, deposit, _, _, priv, _ := positionEngine(t)
 	e.cfg.SecurityHardeningActivationHeight = 3

@@ -290,6 +290,8 @@
     "cmd/node/slash_checkpoint_test.go",
     "cmd/node/slash_rehearsal.go",
     "cmd/node/slash_rehearsal_test.go",
+    "cmd/node/slash_v2_runtime_guard.go",
+    "cmd/node/slash_v2_runtime_guard_test.go",
     "cmd/node/snapshot.go",
     "cmd/node/snapshot_backup_test.go",
     "cmd/node/snapshot_checksum_test.go",

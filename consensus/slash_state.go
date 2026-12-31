@@ -132,6 +132,9 @@ type SlashStateRestorer struct {
 	Extra                 []byte
 	// ConfigureVerifier applies settings the node sets on its TxVerifier.
 	ConfigureVerifier func(*core.TxVerifier) error
+	// FullSlashBlockProofVerifier is required when replay rules enable monetary
+	// V2 settlement. A header-only detector cannot validate prior settlements.
+	FullSlashBlockProofVerifier func(core.SlashBlockProof, uint64) (core.VerifiedSlashBlockProof, error)
 	// WorkDir holds the disposable databases; it must not contain live data.
 	WorkDir string
 	// Guard, when set, is polled between blocks and during state export and
@@ -179,6 +182,10 @@ func (r SlashStateRestorer) open(source func(string) (io.Reader, error)) (*slash
 // start builds a disposable engine over the database and memory state that
 // load places at dbPath.
 func (r SlashStateRestorer) start(load func(dbPath string) (*store.DB, store.SlashStateMemory, error)) (_ *slashStateSession, err error) {
+	if r.Rules.StakeSlashSettlementV2ActivationHeight != 0 &&
+		r.FullSlashBlockProofVerifier == nil {
+		return nil, fmt.Errorf("slash state restore: full-state slash proof verifier required for V2 replay")
+	}
 	if err := r.check(); err != nil {
 		return nil, err
 	}
@@ -265,11 +272,7 @@ func (r SlashStateRestorer) start(load func(dbPath string) (*store.DB, store.Sla
 	cfg.OnVoteCast, cfg.OnBlockProduced, cfg.OnTimestampBan, cfg.SaleTransactions = nil, nil, nil, nil
 	cfg.AVMExecutor = avm.NewBlockExecutorWithSecurityHardening(
 		avm.LevelStore{DB: db}, cfg.SecurityHardeningActivationHeight)
-	cfg.SlashBlockProofVerifier = nil
-	if cfg.StakeSlashSettlementV2ActivationHeight != 0 {
-		cfg.SlashBlockProofVerifier = db.SlashHeaderVerifier(
-			genesis.Hash(), cfg.StakeSlashSettlementV2ActivationHeight, cfg.ValidatorAuthorityFork)
-	}
+	cfg.SlashBlockProofVerifier = r.FullSlashBlockProofVerifier
 	cfg.OnCanonicalBlock = func(block *core.Block, prepared *avm.PreparedBlock) error {
 		raw, err := json.Marshal(block)
 		if err != nil {
