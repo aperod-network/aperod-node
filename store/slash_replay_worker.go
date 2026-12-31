@@ -56,6 +56,12 @@ func NewSlashReplayWorker(root string, limits SlashReplayLimits) (*SlashReplayWo
 // result after the job's temporary directory has been removed. Canceling ctx
 // stops the job at its next guard poll.
 func (w *SlashReplayWorker) Start(ctx context.Context, job SlashReplayJob) (<-chan error, error) {
+	if w == nil || w.slot == nil {
+		return nil, fmt.Errorf("slash replay: worker is unavailable")
+	}
+	if ctx == nil {
+		return nil, fmt.Errorf("slash replay: context is required")
+	}
 	if job == nil {
 		return nil, fmt.Errorf("slash replay: job is required")
 	}

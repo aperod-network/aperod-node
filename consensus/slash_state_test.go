@@ -147,8 +147,10 @@ func TestSlashStateExportRestoreReplayMatchesLiveNode(t *testing.T) {
 		payloads = append(payloads, store.SlashStateCheckpointPayload{Name: name, Size: export.Sizes[i], Reader: file})
 	}
 	path := filepath.Join(archiveRoot(t), "archive")
-	testutil.NoError(t, store.SaveSlashStateCheckpointArchive(context.Background(), path, checkpoint,
-		export.Genesis, activation, export.Hash, committee, 666_667, payloads))
+	if err := store.SaveSlashStateCheckpointArchive(context.Background(), path, checkpoint,
+		export.Genesis, activation, export.Hash, committee, 666_667, payloads); err != nil {
+		t.Fatalf("save checkpoint archive: %v", err)
+	}
 
 	// The live node advances; the replay must reach the same state on its own.
 	first := acceptCandidate(t, e, priv)

@@ -75,6 +75,33 @@ func TestSlashReplayWorkerEnforcesTimeAndDiskLimits(t *testing.T) {
 	}
 }
 
+func TestSlashReplayWorkerRejectsNilContextAndUnavailableWorker(t *testing.T) {
+	root := replayTestDir(t)
+	worker, err := NewSlashReplayWorker(root,
+		SlashReplayLimits{MaxDuration: time.Second, MaxDiskBytes: 1 << 20})
+	testutil.NoError(t, err)
+
+	ran := make(chan struct{}, 1)
+	job := func(string, func() error) error {
+		ran <- struct{}{}
+		return nil
+	}
+	if done, err := worker.Start(nil, job); err == nil || done != nil {
+		t.Fatalf("nil context accepted: done=%v err=%v", done, err)
+	}
+	if done, err := (*SlashReplayWorker)(nil).Start(context.Background(), job); err == nil || done != nil {
+		t.Fatalf("nil worker accepted: done=%v err=%v", done, err)
+	}
+	select {
+	case <-ran:
+		t.Fatal("job ran without a valid worker context")
+	default:
+	}
+	if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+		t.Fatalf("rejected replay created state: entries=%d err=%v", len(left), err)
+	}
+}
+
 func TestSlashReplayDiskUsageCountsHardLinksOnce(t *testing.T) {
 	dir := t.TempDir()
 	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "a"), make([]byte, 4096), 0o600))
