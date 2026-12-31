@@ -1073,6 +1073,14 @@ func run() error {
 			absConfig, absDataDir)
 	}
 
+	// Validate the V2 activation gate for both config-only checks and normal
+	// startup. A config that cannot be run must not be reported as "config OK".
+	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(
+		cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+	); err != nil {
+		return err
+	}
+
 	// --validate-config: exit 0 after a successful parse+validate so
 	// operators (and node-config.sh) can verify node.yaml without starting
 	// the node.  Prints the config path and network name so the caller can
@@ -1087,12 +1095,6 @@ func run() error {
 			}
 		}
 		_, err := fmt.Fprintf(os.Stdout, "config OK: %s (network=%s)\n", cfgPath, cfg.Network)
-		return err
-	}
-
-	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(
-		cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
-	); err != nil {
 		return err
 	}
 
