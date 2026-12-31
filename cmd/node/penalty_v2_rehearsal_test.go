@@ -194,6 +194,15 @@ func TestPenaltyV2LifecycleRehearsal(t *testing.T) {
 	first := header(offense, parent.Hash(), "first")
 	second := header(offense, parent.Hash(), "second")
 	proof := core.SlashBlockProof{First: first, Second: second}
+	authorityReplacementKey, authorityReplacement, err := crypto.GenerateValidatorKey()
+	must(err)
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: offense + 100, Parent: crypto.HashStr("penalty-rehearsal-authority-parent"),
+		Identity: offenderPub, Replacement: authorityReplacement,
+		RegistrySHA256: crypto.HashStr("penalty-rehearsal-authority-registry"),
+	}
+	authorityFork.Possession, err = authorityReplacementKey.Sign(authorityFork.Message())
+	must(err)
 	candidateBodies := map[crypto.Hash32]core.Block{
 		first.Hash():  {Header: first},
 		second.Hash(): {Header: second},
@@ -205,7 +214,7 @@ func TestPenaltyV2LifecycleRehearsal(t *testing.T) {
 			Retention: core.SlashBlockUntilCollateralReturn,
 			Parent:    parent, ParentHash: parent.Hash(), CanonicalHash: first.Hash(),
 			InclusionParentHash: first.Hash(), CheckpointHash: checkpointHash,
-			Committee: []crypto.ValidatorPubKey{offenderPub},
+			Committee: []crypto.ValidatorPubKey{offenderPub}, AuthorityFork: authorityFork,
 			ValidateRetainedCollateral: func(crypto.Hash32, uint64, crypto.ValidatorPubKey, uint64) error {
 				return nil
 			},

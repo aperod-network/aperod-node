@@ -97,6 +97,17 @@ func TestOrdinaryDepositAfterActivationIsPenalizedAndRecovered(t *testing.T) {
 		must(h.Sign(priv))
 		return h
 	}
+	first, second := header("a"), header("b")
+	slashProof := core.SlashBlockProof{First: first, Second: second}
+	authorityReplacementKey, authorityReplacement, err := crypto.GenerateValidatorKey()
+	must(err)
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: offense + 1, Parent: first.Hash(),
+		Identity: pub, Replacement: authorityReplacement,
+		RegistrySHA256: crypto.HashStr("deposit-penalty-authority-registry"),
+	}
+	authorityFork.Possession, err = authorityReplacementKey.Sign(authorityFork.Message())
+	must(err)
 	registry.SetSlashProofVerifier(func(p core.SlashBlockProof, height uint64) (core.VerifiedSlashBlockProof, error) {
 		bodies := map[crypto.Hash32]core.Block{
 			p.First.Hash():  {Header: p.First},
@@ -109,6 +120,7 @@ func TestOrdinaryDepositAfterActivationIsPenalizedAndRecovered(t *testing.T) {
 			Parent:    parentHeader, ParentHash: parentHash,
 			CanonicalHash: p.First.Hash(), InclusionParentHash: p.First.Hash(),
 			CheckpointHash: checkpoint, Committee: []crypto.ValidatorPubKey{pub},
+			AuthorityFork: authorityFork,
 			ValidateRetainedCollateral: func(crypto.Hash32, uint64, crypto.ValidatorPubKey, uint64) error {
 				return nil
 			},
@@ -127,8 +139,7 @@ func TestOrdinaryDepositAfterActivationIsPenalizedAndRecovered(t *testing.T) {
 			},
 		})
 	})
-	slash, err := registry.BuildStakeSlashBaseSettlementFromProofV2(
-		core.SlashBlockProof{First: header("a"), Second: header("b")}, offense+1)
+	slash, err := registry.BuildStakeSlashBaseSettlementFromProofV2(slashProof, offense+1)
 	must(err)
 	must(utxos.ApplyBlock(&core.Block{Header: core.BlockHeader{Height: offense + 1}, Txs: slash}))
 	_, err = registry.ApplyBlockStakeTxs(slash, offense+1)
