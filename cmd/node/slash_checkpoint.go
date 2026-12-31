@@ -53,7 +53,9 @@ func (r slashCheckpointRequest) capture(
 		log.Error("slash checkpoint export skipped: committee snapshot unavailable", "height", height, "err", err)
 		return
 	}
-	capture, err := engine.CaptureSlashStateInCallback(stakeKeyImageV4, extra)
+	capture, err := engine.CaptureSlashStateForActivationInCallback(
+		r.activation, stakeKeyImageV4, extra,
+	)
 	if err != nil {
 		log.Error("slash checkpoint capture failed", "height", height, "err", err)
 		return

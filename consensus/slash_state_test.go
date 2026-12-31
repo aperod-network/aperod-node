@@ -82,6 +82,36 @@ func TestSlashStateRestorerRequiresFullReplayVerifierBeforeLoading(t *testing.T)
 	}
 }
 
+func TestSlashStateFutureActivationRulesBindBothV2Gates(t *testing.T) {
+	const activation = uint64(6_542_500)
+	raw, err := slashStateRulesForFutureV2Activation(Config{}, activation, 0, nil)
+	testutil.NoError(t, err)
+	var rules struct {
+		ValidatorPenaltyV2     uint64 `json:"validator_penalty_v2"`
+		StakeSlashSettlementV2 uint64 `json:"stake_slash_settlement_v2"`
+	}
+	testutil.NoError(t, json.Unmarshal(raw, &rules))
+	if rules.ValidatorPenaltyV2 != activation ||
+		rules.StakeSlashSettlementV2 != activation {
+		t.Fatalf("future activation rules = %+v", rules)
+	}
+
+	cfg := Config{StakeSlashSettlementV2ActivationHeight: activation + core.EpochLength}
+	if _, err := slashStateRulesForFutureV2Activation(cfg, activation, 0, nil); err == nil {
+		t.Fatal("checkpoint accepted a conflicting configured activation")
+	}
+	if _, err := slashStateRulesForFutureV2Activation(Config{}, activation+1, 0, nil); err == nil {
+		t.Fatal("checkpoint accepted a non-epoch activation")
+	}
+}
+
+func TestSlashStateFutureActivationCaptureRequiresExactParent(t *testing.T) {
+	e, _, _, _, _, _, _ := positionEngine(t)
+	if _, err := e.CaptureSlashStateForActivationInCallback(100, 0, nil); err == nil {
+		t.Fatal("checkpoint capture accepted a tip that is not activation-1")
+	}
+}
+
 func TestSlashStateExportRestoreReplayMatchesLiveNode(t *testing.T) {
 	e, _, deposit, _, _, priv, _ := positionEngine(t)
 	e.cfg.SecurityHardeningActivationHeight = 3

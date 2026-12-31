@@ -77,6 +77,33 @@ func SlashStateRules(cfg Config, stakeKeyImageV4Height uint64, extra []byte) ([]
 	return json.Marshal(rules)
 }
 
+// slashStateRulesForFutureV2Activation binds a checkpoint at activation-1 to
+// the exact rules that will run at activation, while leaving the live engine
+// configuration and state untouched.
+func slashStateRulesForFutureV2Activation(
+	cfg Config, activationHeight, stakeKeyImageV4Height uint64, extra []byte,
+) ([]byte, error) {
+	if activationHeight < 2 || activationHeight%core.EpochLength != 0 {
+		return nil, fmt.Errorf("slash state checkpoint: future V2 activation must be an epoch boundary")
+	}
+	for _, rule := range []struct {
+		name       string
+		configured uint64
+	}{
+		{name: "validator penalty v2", configured: cfg.ValidatorPenaltyV2ActivationHeight},
+		{name: "stake slash settlement v2", configured: cfg.StakeSlashSettlementV2ActivationHeight},
+	} {
+		if rule.configured != 0 && rule.configured != activationHeight {
+			return nil, fmt.Errorf(
+				"slash state checkpoint: %s activation %d differs from requested height %d",
+				rule.name, rule.configured, activationHeight)
+		}
+	}
+	cfg.ValidatorPenaltyV2ActivationHeight = activationHeight
+	cfg.StakeSlashSettlementV2ActivationHeight = activationHeight
+	return SlashStateRules(cfg, stakeKeyImageV4Height, extra)
+}
+
 // CaptureSlashState pins the database, registry and UTXO set at the current
 // tip. It takes the production lock, so it must not be called from engine
 // callbacks; use CaptureSlashStateInCallback there.
@@ -89,12 +116,42 @@ func (e *Engine) CaptureSlashState(stakeKeyImageV4Height uint64, extra []byte) (
 // CaptureSlashStateInCallback is for OnBlockAccepted, which already runs under
 // the production lock. The returned capture can be exported in the background.
 func (e *Engine) CaptureSlashStateInCallback(stakeKeyImageV4Height uint64, extra []byte) (*store.SlashStateCapture, error) {
-	if e.halted.Load() || e.store == nil || e.utxos == nil || e.cfg.Registry == nil {
-		return nil, fmt.Errorf("slash state export: running engine with store, UTXO set and registry required")
-	}
 	rules, err := SlashStateRules(e.cfg, stakeKeyImageV4Height, extra)
 	if err != nil {
 		return nil, fmt.Errorf("slash state export: encode rules: %w", err)
+	}
+	return e.captureSlashStateWithRulesInCallback(rules)
+}
+
+// CaptureSlashStateForActivationInCallback captures the exact activation
+// parent and commits the future V2 schedule into the archive. Monetary rules
+// stay disabled in this engine until the activation block is accepted.
+func (e *Engine) CaptureSlashStateForActivationInCallback(
+	activationHeight, stakeKeyImageV4Height uint64, extra []byte,
+) (*store.SlashStateCapture, error) {
+	if activationHeight < 2 || activationHeight%core.EpochLength != 0 {
+		return nil, fmt.Errorf("slash state export: V2 activation must be an epoch boundary")
+	}
+	if e == nil || e.chain == nil {
+		return nil, fmt.Errorf("slash state export: engine and chain are required")
+	}
+	tip := e.chain.Tip()
+	if tip == nil || tip.Header.Height == math.MaxUint64 ||
+		tip.Header.Height+1 != activationHeight {
+		return nil, fmt.Errorf("slash state export: tip is not the requested activation parent")
+	}
+	rules, err := slashStateRulesForFutureV2Activation(
+		e.cfg, activationHeight, stakeKeyImageV4Height, extra,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return e.captureSlashStateWithRulesInCallback(rules)
+}
+
+func (e *Engine) captureSlashStateWithRulesInCallback(rules []byte) (*store.SlashStateCapture, error) {
+	if e.halted.Load() || e.store == nil || e.utxos == nil || e.cfg.Registry == nil {
+		return nil, fmt.Errorf("slash state export: running engine with store, UTXO set and registry required")
 	}
 	e.mu.Lock()
 	baseFee := e.baseFee
