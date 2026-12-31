@@ -35,6 +35,7 @@ func buildPaymentFixture(t *testing.T) (*core.BuildResult, crypto.Address, crypt
 	}
 	if hs == nil {
 		t.Fatal("synthetic pure-earnings output was not owned by the test wallet")
+		return nil, senderAddress, inputHash
 	}
 	inputAmount := core.DecryptAmount(payoutOutput.EncAmount, hs)
 	inputBlind, err := crypto.DeterministicPaymentBlind(*hs, inputAmount)

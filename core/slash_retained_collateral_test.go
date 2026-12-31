@@ -136,6 +136,14 @@ func TestRetainedSlashCollateralOwnsItsPinnedSnapshotsAndRestores(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	lots := state.CollateralLots()
+	if len(lots) != 1 || lots[0] != entry.CollateralLots[0] {
+		t.Fatalf("pinned collateral lots = %+v, want %+v", lots, entry.CollateralLots)
+	}
+	lots[0].Amount++
+	if got := state.CollateralLots()[0]; got != entry.CollateralLots[0] {
+		t.Fatal("caller mutation changed the pinned collateral lots")
+	}
 	registryRaw, err := json.Marshal(registrySnapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -259,10 +267,20 @@ func TestSlashBlockProofUsesFundedRetainedCollateralAndRefusesReleasedOrStaleVie
 		t.Fatalf("funded collateral did not authenticate the pinned retention context: %v", err)
 	}
 	preview, err := state.PreviewSlash(verified)
-	if err != nil || preview.ExposureNAPR != MinStakeNAPR || preview.BurnNAPR != MinStakeNAPR/10 ||
-		preview.RemainingNAPR != MinStakeNAPR-MinStakeNAPR/10 || preview.EventID != verified.EventID() ||
+	basePenalty := ValidatorDoubleBlockBasePenaltyNAPR(MinStakeNAPR)
+	if err != nil || preview.ExposureNAPR != MinStakeNAPR || preview.BurnNAPR != basePenalty ||
+		preview.RemainingNAPR != MinStakeNAPR-basePenalty || preview.EventID != verified.EventID() ||
 		preview.ParentHash != context.InclusionParentHash || preview.InclusionHeight != context.InclusionHeight {
 		t.Fatalf("wrong evidence-bound calculation of retained collateral and burn: %+v %v", preview, err)
+	}
+	exposure, cuts, err := state.PlanPenaltyAtOffense(100, basePenalty)
+	if err != nil || exposure != MinStakeNAPR || len(cuts) != 1 ||
+		cuts[0].Source != (UTXOKey{TxHash: entry.CollateralLots[0].TxHash, OutputIndex: entry.CollateralLots[0].OutputIndex}) ||
+		cuts[0].BurnNAPR != basePenalty || cuts[0].RemainingNAPR != MinStakeNAPR-basePenalty {
+		t.Fatalf("wrong exact-outpoint penalty plan: exposure=%d cuts=%+v err=%v", exposure, cuts, err)
+	}
+	if _, _, err := state.PlanPenaltyAtOffense(100, MinStakeNAPR+1); err == nil {
+		t.Fatal("penalty greater than retained collateral was planned")
 	}
 	if !reflect.DeepEqual(before, utxos.TakeSnapshot()) {
 		t.Fatal("accounting preview modified actual collateral")
@@ -310,5 +328,65 @@ func TestSlashBlockProofUsesFundedRetainedCollateralAndRefusesReleasedOrStaleVie
 	}
 	if result, err := VerifySlashBlockProof(proof, context); err == nil || result.EventID() != (crypto.Hash32{}) {
 		t.Fatal("unavailable current backing returned evidence authorization")
+	}
+}
+
+func TestRetainedSlashPenaltyExcludesCollateralDepositedAfterOffense(t *testing.T) {
+	private, _, _ := slashBlockFixture(t)
+	registry, utxos, public := retainedSlashCollateralFixture(t, private)
+	entry := registry.TakeSnapshot().Validators[public.Hex()]
+
+	owner, err := crypto.GenerateWalletKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const laterDepositHeight = 101
+	mint, err := BuildMintTx(crypto.AddressFromKeys(crypto.MainnetByte, owner), MinStakeNAPR, laterDepositHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := utxos.ApplyBlock(&Block{
+		Header: BlockHeader{Height: laterDepositHeight},
+		Txs:    []Transaction{*mint},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blind, err := crypto.DeterministicMintBlindV2(owner.Spend.Public, MinStakeNAPR, laterDepositHeight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := utxos.MarkStaked(mint.Hash(), 0); err != nil {
+		t.Fatal(err)
+	}
+	entry.CollateralLots = append(entry.CollateralLots, StakeCollateralLot{
+		TxHash: mint.Hash(), Amount: MinStakeNAPR, Blind: blind, DepositHeight: laterDepositHeight,
+	})
+	entry.StakeNAPR += MinStakeNAPR
+
+	state, err := NewRetainedSlashCollateralState(
+		crypto.HashStr("post-offense-genesis"),
+		crypto.HashStr("post-offense-parent"),
+		200,
+		entry,
+		utxos.TakeSnapshot(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := state.RetainedNAPR(), 2*MinStakeNAPR; got != want {
+		t.Fatalf("current retained collateral = %d, want %d", got, want)
+	}
+	exposure, err := state.OffenseRetainedNAPR(100)
+	if err != nil || exposure != MinStakeNAPR {
+		t.Fatalf("offense-era exposure = %d, want %d: %v", exposure, MinStakeNAPR, err)
+	}
+	penalty := ValidatorDoubleBlockBasePenaltyNAPR(exposure)
+	plannedExposure, cuts, err := state.PlanPenaltyAtOffense(100, penalty)
+	if err != nil || plannedExposure != exposure || len(cuts) != 1 ||
+		cuts[0].Source != (UTXOKey{
+			TxHash: entry.CollateralLots[0].TxHash, OutputIndex: entry.CollateralLots[0].OutputIndex,
+		}) {
+		t.Fatalf("post-offense deposit entered penalty plan: exposure=%d cuts=%+v err=%v",
+			plannedExposure, cuts, err)
 	}
 }

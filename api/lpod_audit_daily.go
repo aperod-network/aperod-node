@@ -29,7 +29,7 @@ const (
 	lpodDailyWorkBudget = 20 * time.Second
 )
 
-var lpodDailyMaxBlocks = uint64(40000)
+var lpodDailyMaxBlocks = uint64(100000)
 
 type lpodDailyPosition struct {
 	ID                  string `json:"id"`
@@ -352,7 +352,11 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		return low, block, true, nil
 	}
-	openingHeight, openingBlock, openingFound, boundaryErr := firstAtOrAfter(start)
+	// Daily settlement for date D covers the 24-hour window (D-1 20:00 MSK, D 20:00 MSK],
+	// ending inclusively at the first canonical block at or after D 20:00:00 MSK where
+	// consensus settles that day's payouts, and excluding the prior day's settlement
+	// block at or after (D-1) 20:00:00 MSK (which becomes the opening anchor).
+	anchorHeight, anchorBlock, anchorFound, boundaryErr := firstAtOrAfter(start)
 	if boundaryErr != nil {
 		if ctx.Err() != nil {
 			fail(dailyAuditContextReason(ctx.Err()))
@@ -361,7 +365,7 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !openingFound || openingHeight == 0 {
+	if !anchorFound || anchorHeight == 0 {
 		if background {
 			fail("opening boundary not yet certified")
 			return
@@ -369,8 +373,8 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		fail("opening anchor is unavailable")
 		return
 	}
-	anchorHeight := openingHeight - 1
-	anchorBlock, anchorHash, readErr := readBlock(anchorHeight)
+	anchorHash := anchorBlock.Hash()
+	anchorParentBlock, anchorParentHash, readErr := readBlock(anchorHeight - 1)
 	if readErr != nil {
 		if ctx.Err() != nil {
 			fail(dailyAuditContextReason(ctx.Err()))
@@ -381,15 +385,15 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason := dailyOpeningBoundaryFailure(
 		start,
-		anchorBlock.Header.Timestamp,
+		anchorParentBlock.Header.Timestamp,
 		certifiedWindowLimited,
-		openingHeight == searchFloor,
-		openingBlock.Header.PrevHash == anchorHash,
+		anchorHeight == searchFloor,
+		anchorBlock.Header.PrevHash == anchorParentHash,
 	); reason != "" {
 		fail(reason)
 		return
 	}
-	witnessHeight, witnessBlock, witnessFound, boundaryErr := firstAtOrAfter(end)
+	closingHeight, closingBlock, closingFound, boundaryErr := firstAtOrAfter(end)
 	if boundaryErr != nil {
 		if ctx.Err() != nil {
 			fail(dailyAuditContextReason(ctx.Err()))
@@ -398,21 +402,53 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var witnessHeight uint64
+	var witnessBlock *core.Block
+	witnessFound := false
+	if closingFound {
+		if closingHeight <= anchorHeight {
+			fail("interval has no included canonical blocks")
+			return
+		}
+		if closingHeight < cert.Height {
+			witnessHeight = closingHeight + 1
+			witnessBlock, _, readErr = readBlock(witnessHeight)
+			if readErr != nil {
+				if ctx.Err() != nil {
+					fail(dailyAuditContextReason(ctx.Err()))
+				} else {
+					fail(readErr.Error())
+				}
+				return
+			}
+			if witnessBlock.Header.PrevHash != closingBlock.Hash() {
+				fail("closing witness boundary is discontinuous")
+				return
+			}
+			witnessFound = true
+		}
+	}
 	preclosing := !witnessFound
 	preclosingReason := "closing witness not yet present"
-	if preclosing && !background {
-		tipBlock, _, tipReadErr := readBlock(tipHeight)
-		if tipReadErr == nil && !time.Unix(0, tipBlock.Header.Timestamp).Before(end) {
-			fail("verified certificate predates the closing witness")
+	if preclosing {
+		if closingFound && tipHeight > closingHeight {
+			preclosingReason = "verified certificate predates the closing witness"
 		} else {
-			fail("closing witness not yet present")
+			tipBlock, _, tipReadErr := readBlock(tipHeight)
+			if tipReadErr == nil && !time.Unix(0, tipBlock.Header.Timestamp).Before(end) &&
+				tipHeight > cert.Height {
+				preclosingReason = "verified certificate predates the closing witness"
+			}
 		}
+	}
+	if preclosing && !background {
+		fail(preclosingReason)
 		return
 	}
 	if preclosing {
-		tipBlock, _, tipReadErr := readBlock(tipHeight)
-		if tipReadErr == nil && !time.Unix(0, tipBlock.Header.Timestamp).Before(end) {
-			preclosingReason = "verified certificate predates the closing witness"
+		if cert.Height <= anchorHeight {
+			fail(preclosingReason)
+			return
 		}
 		// Before the closing witness is final, use the certificate's last
 		// authenticated block as a provisional boundary. The worker audits only
@@ -426,10 +462,6 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 			} else {
 				fail(readErr.Error())
 			}
-			return
-		}
-		if !time.Unix(0, witnessBlock.Header.Timestamp).Before(end) {
-			fail("closing witness boundary could not be located")
 			return
 		}
 	}
@@ -464,7 +496,7 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cert.Height-anchorHeight+1 > lpodDailyMaxBlocks {
-		fail("certified ancestry exceeds 40000-block bound")
+		fail("certified ancestry exceeds 100000-block bound")
 		return
 	}
 
@@ -587,14 +619,24 @@ func (s *Server) restLPoDAuditDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		prevHash, priorTS = hash, block.Header.Timestamp
 		ts := time.Unix(0, block.Header.Timestamp)
-		if !ts.Before(start) && ts.Before(end) {
+		includeBlock := h > anchorHeight && h < witnessHeight
+		if includeBlock {
+			if !preclosing && h == witnessHeight-1 {
+				if ts.Before(end) {
+					fail("closing settlement block timestamp is before interval end")
+					return
+				}
+			} else if ts.Before(start) || !ts.Before(end) {
+				fail("included block timestamp falls outside daily interval")
+				return
+			}
 			if included == 0 {
 				firstIncluded, firstTimestamp = h, block.Header.Timestamp
 			}
 			lastIncluded, lastTimestamp = h, block.Header.Timestamp
 			included++
 			if included > lpodDailyMaxBlocks {
-				fail("interval exceeds 40000-block bound")
+				fail("interval exceeds 100000-block bound")
 				return
 			}
 			record, auditErr := s.blockStore.LoadLPoDAuditAtBounded(hash, dailyJobMaxBytes)

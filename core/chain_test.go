@@ -288,6 +288,7 @@ func TestChain_MemoryCapTipIntact(t *testing.T) {
 	tip := c.Tip()
 	if tip == nil {
 		t.Fatal("Tip() returned nil after adding blocks")
+		return
 	}
 	if tip.Header.Height != uint64(total) {
 		t.Errorf("Tip height: got %d, want %d", tip.Header.Height, total)
@@ -501,6 +502,7 @@ func TestChain_ReorgAfterCacheEviction(t *testing.T) {
 	tip := c.Tip()
 	if tip == nil {
 		t.Fatal("Tip() is nil after reorg")
+		return
 	}
 	if tip.Header.Height != wantTipHeight {
 		t.Errorf("Tip height after reorg: got %d, want %d", tip.Header.Height, wantTipHeight)

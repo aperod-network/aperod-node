@@ -395,6 +395,7 @@ func TestVestingEnforcement_SurvivesRestartReplay(t *testing.T) {
 		if genesisUTXO == nil {
 			t.Fatalf("%s: genesis UTXO not found via GetByPubKey after ApplyBlock — "+
 				"byPubKey not populated on restart replay", label)
+			return
 		}
 
 		// ── 4. Build VestingLock via the production address-decode path ───────

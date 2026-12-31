@@ -99,6 +99,7 @@ func TestSIGKILLFlush_TruncatedPrimaryFallsBackToPrev(t *testing.T) {
 	}
 	if snap == nil {
 		t.Fatal("returned nil snap without error")
+		return
 	}
 	if snap.TipHeight != height {
 		t.Errorf("snap.TipHeight = %d, want %d", snap.TipHeight, height)
@@ -134,6 +135,7 @@ func TestSIGKILLFlush_EmptyPrimaryFallsBackToPrev(t *testing.T) {
 	}
 	if snap == nil {
 		t.Fatal("returned nil snap without error")
+		return
 	}
 	if snap.TipHeight != height {
 		t.Errorf("snap.TipHeight = %d, want %d", snap.TipHeight, height)
@@ -227,6 +229,7 @@ func TestSIGKILLFlush_ValidSnapshotUnaffected(t *testing.T) {
 	}
 	if snap == nil {
 		t.Fatal("returned nil snap without error for valid snapshot")
+		return
 	}
 	if snap.TipHeight != height {
 		t.Errorf("snap.TipHeight = %d, want %d", snap.TipHeight, height)

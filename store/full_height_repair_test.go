@@ -501,6 +501,7 @@ func TestRepairAllHeightIndex_TwoBodiesAtOneHeight(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("height 1 lost after repair — canonical entry destroyed")
+		return
 	}
 	if got.Hash != hashes[1] {
 		t.Errorf("GetBlockByHeight(1) = %x, want canonical %x — wrong body selected", got.Hash[:4], hashes[1][:4])

@@ -917,6 +917,8 @@ func run() error {
 	// was just rsync'd without needing a fully-configured node.yaml.
 	for _, arg := range os.Args[1:] {
 		switch arg {
+		case "--assemble-slash-checkpoint":
+			return runAssembleSlashCheckpoint(os.Args[2:])
 		case "--check-store":
 			return runCheckStore()
 		case "--check-snapshot":
@@ -1069,6 +1071,14 @@ func run() error {
 				"absolute_data_dir: %s\n"+
 				"=======================================================\n",
 			absConfig, absDataDir)
+	}
+
+	// Validate the V2 activation gate for both config-only checks and normal
+	// startup. A config that cannot be run must not be reported as "config OK".
+	if err := refuseSlashSettlementV2ActivationUntilFullReplayIsWired(
+		cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+	); err != nil {
+		return err
 	}
 
 	// --validate-config: exit 0 after a successful parse+validate so
@@ -2133,6 +2143,35 @@ func run() error {
 				return err
 			}
 		}
+		if cfg.Consensus.ValidatorPenaltyV2ActivationHeight != 0 {
+			// New deposits must use v4 from activation on, or none could be made.
+			if keyImage := cfg.Consensus.StakeKeyImageV4ActivationHeight; keyImage == 0 ||
+				keyImage > cfg.Consensus.ValidatorPenaltyV2ActivationHeight {
+				return fmt.Errorf("validator penalty v2 requires stake key-image v4 at or before its activation")
+			}
+			if lpodMigration == nil {
+				return fmt.Errorf("validator penalty v2 requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureValidatorPenaltyV2Genesis(lpodMigration.Genesis); err != nil {
+				return err
+			}
+			if err := registry.ConfigureValidatorPenaltyV2(cfg.Consensus.ValidatorPenaltyV2ActivationHeight); err != nil {
+				return err
+			}
+		}
+		if cfg.Consensus.StakeSlashSettlementV2ActivationHeight != 0 {
+			if lpodMigration == nil {
+				return fmt.Errorf("stake slash settlement v2 requires the canonical LPoD migration")
+			}
+			if err := registry.ConfigureValidatorPenaltyV2Genesis(lpodMigration.Genesis); err != nil {
+				return err
+			}
+			if err := registry.ConfigureStakeSlashSettlementV2(
+				cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+			); err != nil {
+				return err
+			}
+		}
 		// InitFromGenesis is idempotent (!exists guard), so NewEngine's later
 		if authorityFork != nil {
 			if err := registry.ConfigureSignatureAuthority(authorityFork, tipHeight+1); err != nil {
@@ -3079,36 +3118,51 @@ func run() error {
 	if err := db.CheckGenesisVestingConfig(cfg.Consensus.GenesisVestingActivationHeight, genesisVestingFunding); err != nil {
 		return fmt.Errorf("development fund startup safety: %w", err)
 	}
+	var slashProofVerifier func(core.SlashBlockProof, uint64) (core.VerifiedSlashBlockProof, error)
+	slashCheckpoint, err := parseSlashCheckpointRequest(
+		os.Getenv(envSlashCheckpointActivation), os.Getenv(envSlashCheckpointDir))
+	if err != nil {
+		return err
+	}
+	// Vesting enforcement is configured outside consensus.Config, so it is
+	// committed to the checkpoint rules separately.
+	slashCheckpointExtra, err := json.Marshal(genesisConfig.Allocations)
+	if err != nil {
+		return fmt.Errorf("encode genesis allocations: %w", err)
+	}
 	engine = consensus.NewEngine(consensus.Config{
-		ValidatorAuthorityFork:                     authorityFork,
-		FinalityMigration:                          finalityMigration,
-		FinalityMigrationTrustAuthorities:          finalityMigrationTrustAuthorities,
-		LPoDMigration:                              lpodMigration,
-		LPoDDailyUpgradeHeight:                     cfg.Consensus.LPoDDailyUpgradeHeight,
-		LPoDValidatorDailyUpgradeHeight:            cfg.Consensus.LPoDValidatorDailyUpgradeHeight,
-		StakeCollateralMigrationV1ActivationHeight: cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
-		StakeSlashSettlementV1ActivationHeight:     cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
-		ViewChangeActivationHeight:                 cfg.Consensus.ViewChangeActivationHeight,
-		SaleMigration:                              saleMigration,
-		GenesisVestingActivationHeight:             cfg.Consensus.GenesisVestingActivationHeight,
-		GenesisVestingFunding:                      genesisVestingFunding,
-		BlockTime:                                  cfg.Consensus.BlockTime,
-		BFTThreshold:                               genesisConfig.BFTThreshold,
-		Validators:                                 validators,
-		Registry:                                   registry,
-		MyKey:                                      consensusMyKey,
-		RequireDurableProposalSigning:              true,
-		RewardAddress:                              cfg.Consensus.RewardAddress,
-		StopProducingAtHeight:                      cfg.Consensus.StopProducingAtHeight,
-		BlockRewardNAPR:                            cfg.Consensus.BlockRewardNAPR,
-		StakingPoolNAPR:                            cfg.Consensus.StakingPoolNAPR,
-		TailRewardNAPR:                             cfg.Consensus.TailRewardNAPR,
-		Store:                                      db,
-		OracleURL:                                  cfg.Consensus.OracleURL,
-		OracleMaxDeviation:                         cfg.Consensus.OracleMaxDeviation,
-		RingCTV4ActivationHeight:                   cfg.Consensus.RingCTV4ActivationHeight,
-		RingCTCLSAGActivationHeight:                cfg.Consensus.RingCTCLSAGActivationHeight,
-		RingCTAmountBindingActivationHeight:        cfg.Consensus.RingCTAmountBindingActivationHeight,
+		SlashBlockProofVerifier:                       slashProofVerifier,
+		ValidatorAuthorityFork:                        authorityFork,
+		FinalityMigration:                             finalityMigration,
+		FinalityMigrationTrustAuthorities:             finalityMigrationTrustAuthorities,
+		LPoDMigration:                                 lpodMigration,
+		LPoDDailyUpgradeHeight:                        cfg.Consensus.LPoDDailyUpgradeHeight,
+		LPoDValidatorDailyUpgradeHeight:               cfg.Consensus.LPoDValidatorDailyUpgradeHeight,
+		StakeCollateralMigrationV1ActivationHeight:    cfg.Consensus.StakeCollateralMigrationV1ActivationHeight,
+		StakeSlashSettlementV1ActivationHeight:        cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
+		ValidatorPenaltyV2ActivationHeight:            cfg.Consensus.ValidatorPenaltyV2ActivationHeight,
+		StakeSlashSettlementV2ActivationHeight:        cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+		ViewChangeActivationHeight:                    cfg.Consensus.ViewChangeActivationHeight,
+		SaleMigration:                                 saleMigration,
+		GenesisVestingActivationHeight:                cfg.Consensus.GenesisVestingActivationHeight,
+		GenesisVestingFunding:                         genesisVestingFunding,
+		BlockTime:                                     cfg.Consensus.BlockTime,
+		BFTThreshold:                                  genesisConfig.BFTThreshold,
+		Validators:                                    validators,
+		Registry:                                      registry,
+		MyKey:                                         consensusMyKey,
+		RequireDurableProposalSigning:                 true,
+		RewardAddress:                                 cfg.Consensus.RewardAddress,
+		StopProducingAtHeight:                         cfg.Consensus.StopProducingAtHeight,
+		BlockRewardNAPR:                               cfg.Consensus.BlockRewardNAPR,
+		StakingPoolNAPR:                               cfg.Consensus.StakingPoolNAPR,
+		TailRewardNAPR:                                cfg.Consensus.TailRewardNAPR,
+		Store:                                         db,
+		OracleURL:                                     cfg.Consensus.OracleURL,
+		OracleMaxDeviation:                            cfg.Consensus.OracleMaxDeviation,
+		RingCTV4ActivationHeight:                      cfg.Consensus.RingCTV4ActivationHeight,
+		RingCTCLSAGActivationHeight:                   cfg.Consensus.RingCTCLSAGActivationHeight,
+		RingCTAmountBindingActivationHeight:           cfg.Consensus.RingCTAmountBindingActivationHeight,
 		StakedCollateralRingExclusionActivationHeight: cfg.Consensus.StakedCollateralRingExclusionActivationHeight,
 		AVMActivationHeight:                           cfg.Consensus.AVMActivationHeight,
 		AVMGasBurnActivationHeight:                    cfg.Consensus.AVMGasBurnActivationHeight,
@@ -3226,6 +3280,10 @@ func run() error {
 			// Draw one block-reward from the staking pool so the balance
 			// tracks the real chain state (runs for local + peer blocks).
 			engine.DecrementPool(h)
+			slashCheckpoint.capture(engine, db, h, cfg.Consensus.StakeKeyImageV4ActivationHeight,
+				slashCheckpointExtra, consensus.SlashStateExtraHeights(consensus.Config{
+					GuardianFundActivationHeight: cfg.Consensus.GuardianFundActivationHeight,
+				}), myKey, log)
 
 			// Periodically compact key images, force GC, and return freed
 			// pages to the OS so RSS does not grow unboundedly between
@@ -3375,6 +3433,19 @@ func run() error {
 	if err := engine.StartupError(); err != nil {
 		return fmt.Errorf("consensus startup failed before readiness: %w", err)
 	}
+	var slashReplayArchiveActivation uint64
+	for _, height := range []uint64{
+		cfg.Consensus.ValidatorPenaltyV2ActivationHeight,
+		cfg.Consensus.StakeSlashSettlementV1ActivationHeight,
+		cfg.Consensus.StakeSlashSettlementV2ActivationHeight,
+	} {
+		if height != 0 && (slashReplayArchiveActivation == 0 || height < slashReplayArchiveActivation) {
+			slashReplayArchiveActivation = height
+		}
+	}
+	if err := db.BindSlashReplayArchiveActivation(slashReplayArchiveActivation); err != nil {
+		return fmt.Errorf("validator slash replay archive safety: %w", err)
+	}
 	if failed, err := engine.ReconcileRewardAddressAdminMintIntents(); err != nil {
 		return fmt.Errorf("admin mint startup reconciliation: %w", err)
 	} else if failed > 0 {
@@ -3450,6 +3521,27 @@ func run() error {
 	// by startupLoadMempool so neither step can be accidentally removed.
 	if n := startupLoadMempool(cfg.DataDir, mempool, log); n > 0 {
 		log.Info("mempool: restored pending transactions from disk", "count", n)
+	}
+
+	if dir := os.Getenv(envSlashRehearsalDir); dir != "" {
+		if !cfg.Consensus.NonValidator {
+			return fmt.Errorf("slash rehearsal requires consensus.non_validator: true on a disposable copy")
+		}
+		return runSlashRehearsal(dir, engine, db, cfg.Consensus.StakeKeyImageV4ActivationHeight,
+			slashCheckpointExtra, consensus.SlashStateExtraHeights(consensus.Config{
+				GuardianFundActivationHeight: cfg.Consensus.GuardianFundActivationHeight,
+			}), func(v *core.TxVerifier) error {
+				genesisBlock := chain.Genesis()
+				if genesisBlock == nil {
+					return fmt.Errorf("genesis unavailable")
+				}
+				lock, err := core.BuildVestingLock(genesisConfig, genesisBlock.Header.Timestamp/1e9)
+				if err != nil {
+					return err
+				}
+				v.SetVestingLock(lock)
+				return nil
+			}, log)
 	}
 
 	// ── 9. Start subsystems ───────────────────────────────────────────────────
@@ -5670,32 +5762,7 @@ func storeBlock(db *store.DB, b *core.Block) error {
 }
 
 func storeBlockIndexes(db *store.DB, b *core.Block) error {
-	for i, tx := range b.Txs {
-		txHash := tx.Hash()
-		// Persist tx location so FastForwardWithIndex can restore the
-		// in-memory tx index at startup without recomputing tx.Hash().
-		if err := db.PutTxIdx(txHash, b.Header.Height, i); err != nil {
-			return fmt.Errorf("put tx index (height %d, tx %x): %w",
-				b.Header.Height, txHash[:4], err)
-		}
-		for i, out := range tx.Outputs {
-			su := &store.StoredUTXO{
-				TxHash:         txHash,
-				OutputIndex:    uint32(i),
-				OneTimePub:     out.OneTimePub,
-				TxPubKey:       out.TxPubKey,
-				AmountCommit:   out.AmountCommit,
-				EncAmount:      out.EncAmount,
-				BlockHeight:    b.Header.Height,
-				ProtocolLocked: tx.IsGuardianFund(),
-			}
-			if err := db.PutUTXO(txHash, uint32(i), su); err != nil {
-				return fmt.Errorf("put utxo (height %d, tx %x, idx %d): %w",
-					b.Header.Height, txHash[:4], i, err)
-			}
-		}
-	}
-	return nil
+	return db.StoreBlockIndexes(b)
 }
 
 // validateAmountCommitsFromBlocks validates the AmountCommit field of every

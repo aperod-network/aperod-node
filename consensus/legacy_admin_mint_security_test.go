@@ -121,6 +121,7 @@ func TestProducerDropsPrivilegedLegacyMint(t *testing.T) {
 	block := chain.GetByHeight(1)
 	if block == nil {
 		t.Fatal("produced block missing")
+		return
 	}
 	if len(block.Txs) != 0 {
 		t.Fatalf("produced block retained %d unauthorized transaction(s)", len(block.Txs))

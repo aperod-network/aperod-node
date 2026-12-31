@@ -40,6 +40,7 @@ func slashBlockFixture(t *testing.T) (crypto.ValidatorPrivKey, SlashBlockProof, 
 		Genesis: crypto.HashStr("unit-genesis"), ActivationHeight: 100,
 		InclusionHeight: 101, Retention: SlashBlockUntilCollateralReturn, Parent: parent,
 		InclusionParentHash: first.Hash(),
+		CheckpointHash:      crypto.HashStr("unit-checkpoint"),
 		// Unit boundary control only: funded retention and monetary settlement
 		// must be independently authenticated by the integration caller.
 		ValidateRetainedCollateral: func(hash crypto.Hash32, height uint64, validator crypto.ValidatorPubKey, offense uint64) error {
@@ -50,6 +51,12 @@ func slashBlockFixture(t *testing.T) (crypto.ValidatorPrivKey, SlashBlockProof, 
 		},
 		ParentHash: parent.Hash(), CanonicalHash: first.Hash(),
 		Committee: []crypto.ValidatorPubKey{public},
+		ValidateStateCheckpoint: func(height uint64, hash crypto.Hash32, activation uint64) error {
+			if height != 99 || hash != crypto.HashStr("unit-checkpoint") || activation != 100 {
+				return fmt.Errorf("wrong replay checkpoint")
+			}
+			return nil
+		},
 		ValidateCandidate: func(parentHash crypto.Hash32, header BlockHeader) error {
 			if parentHash != parent.Hash() || header.PrevHash != parentHash {
 				return fmt.Errorf("wrong historical parent")
@@ -71,6 +78,9 @@ func TestSlashBlockProofIdentityOrderingAndOwnership(t *testing.T) {
 	}
 	if verified.EventID() == (crypto.Hash32{}) || verified.InclusionHeight() != c.InclusionHeight {
 		t.Fatal("missing offense identity or inclusion binding")
+	}
+	if !verified.FullBodiesVerified() {
+		t.Fatal("full historical candidate validation was not recorded")
 	}
 	want := verified.Evidence()
 	firstHash, secondHash := want.First.Hash(), want.Second.Hash()
@@ -98,6 +108,14 @@ func TestSlashBlockProofIdentityOrderingAndOwnership(t *testing.T) {
 	exposed.Second.ValidatorPub[0] ^= 1
 	if !reflect.DeepEqual(verified.Evidence(), want) {
 		t.Fatal("authenticated evidence aliases caller memory")
+	}
+}
+
+func TestSlashBlockProofRequiresAuthenticatedReplayCheckpoint(t *testing.T) {
+	_, proof, context := slashBlockFixture(t)
+	context.ValidateStateCheckpoint = nil
+	if _, err := VerifySlashBlockProof(proof, context); err == nil {
+		t.Fatal("slash proof accepted without a checkpoint-restoration callback")
 	}
 }
 

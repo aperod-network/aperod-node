@@ -46,6 +46,7 @@ func TestSlashing_DoubleSign(t *testing.T) {
 	ev := sd.DetectDoubleSign(2, 0, crypto.Hash32{}, pub, h2, []byte("sig2"))
 	if ev == nil {
 		t.Fatal("expected double-sign evidence")
+		return
 	}
 	if ev.Height != 2 || ev.Round1 != 0 || ev.Round2 != 0 {
 		t.Errorf("wrong evidence location: height=%d rounds=%d,%d", ev.Height, ev.Round1, ev.Round2)
@@ -70,6 +71,7 @@ func TestSlashing_DetectedConflictIsNotSlashEvidence(t *testing.T) {
 	observed := sd.DetectDoubleSign(9, 2, crypto.Hash32{}, pub, candidate, []byte("candidate-signature"))
 	if observed == nil {
 		t.Fatal("conflicting signature candidate was not detected")
+		return
 	}
 	if text := observed.String(); !strings.Contains(text, "unverified") ||
 		strings.Contains(text, "DOUBLE-SIGN evidence") {
@@ -120,6 +122,7 @@ func TestSlashing_ConflictsAreScopedToSameParent(t *testing.T) {
 	candidate := sd.DetectDoubleSign(8, 3, parentA, pub, third, []byte("sig-c"))
 	if candidate == nil {
 		t.Fatal("same-parent conflicting proposal was not detected")
+		return
 	}
 	if candidate.ParentHash != parentA || candidate.Hash1 != first || candidate.Hash2 != third {
 		t.Fatalf("candidate did not retain the exact parent/hash pair: parent=%x hashes=%x,%x",
@@ -128,6 +131,7 @@ func TestSlashing_ConflictsAreScopedToSameParent(t *testing.T) {
 	evidence := sd.RecordAcceptedBlock(8, 3, parentA, pub, third, []byte("sig-c"))
 	if evidence == nil {
 		t.Fatal("accepted same-parent conflict did not produce evidence")
+		return
 	}
 	if evidence.Hash1 != first || evidence.Hash2 != third {
 		t.Fatalf("same-parent evidence has wrong hash pair: hashes=%x,%x",

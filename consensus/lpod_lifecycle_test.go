@@ -103,6 +103,7 @@ func TestLPoDPartialWithdrawalUsesStaticRoutingMinimum(t *testing.T) {
 	source := registryState.Validators[sourceID]
 	if source == nil {
 		t.Fatal("validator missing from registry snapshot")
+		return
 	}
 	var secondPriv crypto.ValidatorPrivKey
 	var secondPub crypto.ValidatorPubKey

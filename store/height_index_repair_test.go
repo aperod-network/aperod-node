@@ -354,6 +354,7 @@ func TestRepairHeightIndex_MissingEntry(t *testing.T) {
 	}
 	if gotAfterRepair == nil {
 		t.Fatal("GetBlockByHeight returned nil after repair; expected the block")
+		return
 	}
 	if gotAfterRepair.Hash != tipHash {
 		t.Errorf("repaired height-index hash = %x, want %x", gotAfterRepair.Hash[:8], tipHash[:8])
@@ -389,6 +390,7 @@ func TestRepairHeightIndex_MissingEntry(t *testing.T) {
 	}
 	if gotPersisted == nil {
 		t.Fatal("repaired height-index entry did NOT persist across DB close/reopen")
+		return
 	}
 	if gotPersisted.Hash != tipHash {
 		t.Errorf("persisted height-index hash = %x, want %x", gotPersisted.Hash[:8], tipHash[:8])
@@ -471,6 +473,7 @@ func TestRepairHeightIndex_HashMismatch(t *testing.T) {
 	}
 	if gotPersisted == nil {
 		t.Fatal("repaired height-index entry did NOT persist across DB close/reopen")
+		return
 	}
 	if gotPersisted.Hash != hashA {
 		t.Errorf("persisted height-index hash = %x, want %x (hashA)", gotPersisted.Hash[:8], hashA[:8])

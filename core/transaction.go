@@ -87,6 +87,15 @@ const (
 	// validator collateral slash, burning the penalty and returning the
 	// owner-spendable remainder. Consensus activation is disabled by default.
 	TxVersionStakeSlashSettlement TxVersion = 17
+	// TxVersionFinalityParticipation commits signed votes for the preceding
+	// canonical block into the following block. It is consensus-only.
+	TxVersionFinalityParticipation TxVersion = 18
+	// TxVersionStakeSlashSettlementV2 uses stage-specific 1/4096 and delayed
+	// correlation formulas. It is distinct from the retired fixed-10% V1 format.
+	TxVersionStakeSlashSettlementV2 TxVersion = 19
+	// TxVersionValidatorInactivitySettlement commits an inactivity-leak debit
+	// derived from canonical participation receipts.
+	TxVersionValidatorInactivitySettlement TxVersion = 20
 )
 
 // Transaction is the core unit of value transfer in Aperod.
@@ -207,7 +216,7 @@ func (tx *Transaction) Hash() crypto.Hash32 {
 // replay, except for the explicitly distinct Guardian protocol allocation.
 // Coinbase transactions skip ring signature and range proof requirements.
 func (tx *Transaction) IsCoinbase() bool {
-	return tx != nil && len(tx.Inputs) == 0 && !tx.IsGuardianFund() && !tx.IsLPoD() && !tx.IsLPoDPosition() && !tx.IsLPoDPayout() && !tx.IsSale() && !tx.IsStakeSlashSettlement()
+	return tx != nil && len(tx.Inputs) == 0 && !tx.IsGuardianFund() && !tx.IsLPoD() && !tx.IsLPoDPosition() && !tx.IsLPoDPayout() && !tx.IsSale() && !tx.IsStakeSlashSettlement() && !tx.IsStakeSlashSettlementV2() && !tx.IsValidatorInactivitySettlement() && !tx.IsFinalityParticipation()
 }
 
 // IsStake returns true if this is a validator stake deposit or withdrawal.
@@ -239,16 +248,46 @@ func (tx *Transaction) IsStakeSlashSettlement() bool {
 	return tx != nil && tx.Version == TxVersionStakeSlashSettlement
 }
 
+// IsStakeSlashSettlementV2 identifies the stage-based slash settlement format.
+func (tx *Transaction) IsStakeSlashSettlementV2() bool {
+	return tx != nil && tx.Version == TxVersionStakeSlashSettlementV2
+}
+
+// IsValidatorInactivitySettlement identifies the consensus-only inactivity
+// leak debit transaction.
+func (tx *Transaction) IsValidatorInactivitySettlement() bool {
+	return tx != nil && tx.Version == TxVersionValidatorInactivitySettlement
+}
+
+// IsFinalityParticipation identifies the consensus-only participation record.
+func (tx *Transaction) IsFinalityParticipation() bool {
+	return tx != nil && tx.Version == TxVersionFinalityParticipation
+}
+
 // SlashBurnAmount returns the exact nAPRO burned by a slash settlement batch.
 func (tx *Transaction) SlashBurnAmount() (uint64, bool, error) {
-	if !tx.IsStakeSlashSettlement() {
-		return 0, false, nil
+	if tx.IsStakeSlashSettlementV2() {
+		payload, err := decodeStakeSlashSettlementTransactionV2(*tx)
+		if err != nil {
+			return 0, false, err
+		}
+		return payload.BatchBurnNAPR, true, nil
 	}
-	payload, err := decodeStakeSlashSettlementTransactionV1(*tx)
-	if err != nil {
-		return 0, false, err
+	if tx.IsValidatorInactivitySettlement() {
+		payload, err := decodeValidatorInactivitySettlementTransaction(*tx)
+		if err != nil {
+			return 0, false, err
+		}
+		return payload.BatchBurnNAPR, true, nil
 	}
-	return payload.BatchBurnNAPR, true, nil
+	if tx.IsStakeSlashSettlement() {
+		payload, err := decodeStakeSlashSettlementTransactionV1(*tx)
+		if err != nil {
+			return 0, false, err
+		}
+		return payload.BatchBurnNAPR, true, nil
+	}
+	return 0, false, nil
 }
 
 // IsGuardianFund identifies the dedicated, protocol-locked nominal-supply
@@ -269,13 +308,40 @@ func (tx *Transaction) Validate() error {
 		return fmt.Errorf("tx version 0 is invalid")
 	}
 	switch tx.Version {
-	case TxVersionBase, TxVersionGameAsset, TxVersionStake, TxVersionCommitmentBinding, TxVersionCLSAG, TxVersionAVM, TxVersionGuardianFund, TxVersionAmountBinding, TxVersionAVMAmountBinding, TxVersionSlashEvidenceChunk, TxVersionStakeSlashSettlement, TxVersionLPoD, TxVersionLPoDPosition, TxVersionLPoDPayout, TxVersionSale, TxVersionLPoDTopUp, TxVersionLPoDRecovery:
+	case TxVersionBase, TxVersionGameAsset, TxVersionStake, TxVersionCommitmentBinding, TxVersionCLSAG, TxVersionAVM, TxVersionGuardianFund, TxVersionAmountBinding, TxVersionAVMAmountBinding, TxVersionSlashEvidenceChunk, TxVersionStakeSlashSettlement, TxVersionFinalityParticipation, TxVersionLPoD, TxVersionLPoDPosition, TxVersionLPoDPayout, TxVersionSale, TxVersionLPoDTopUp, TxVersionLPoDRecovery, TxVersionStakeSlashSettlementV2, TxVersionValidatorInactivitySettlement:
 	default:
 		return fmt.Errorf("unsupported tx version %d", tx.Version)
 	}
 
 	if tx.IsStakeSlashSettlement() {
 		_, err := decodeStakeSlashSettlementTransactionV1(*tx)
+		return err
+	}
+	if tx.IsStakeSlashSettlementV2() {
+		_, err := decodeStakeSlashSettlementTransactionV2(*tx)
+		return err
+	}
+	if tx.IsValidatorInactivitySettlement() {
+		if _, err := DecodeValidatorInactivitySettlementExtra(tx.Extra); err != nil {
+			return fmt.Errorf("inactivity settlement transaction: %w", err)
+		}
+		return nil
+	}
+	if tx.IsSlashEvidenceChunk() {
+		if len(tx.Inputs) == 0 || len(tx.Outputs) == 0 {
+			return fmt.Errorf("slash evidence chunk transaction requires spend inputs and outputs")
+		}
+		if _, err := DecodeSlashBranchBodyChunk(tx.Extra); err != nil {
+			return fmt.Errorf("slash evidence chunk transaction: %w", err)
+		}
+	}
+	if tx.IsFinalityParticipation() {
+		if len(tx.Inputs) != 0 || len(tx.Outputs) != 0 || tx.Fee != 0 ||
+			tx.FeeCommit != (crypto.Commitment{}) || len(tx.RangeProofs) != 0 ||
+			len(tx.Signatures) != 0 || len(tx.CLSAGSignatures) != 0 || tx.AVM != nil {
+			return fmt.Errorf("finality participation transaction has non-canonical structure")
+		}
+		_, err := DecodeFinalityParticipationReceipt(tx.Extra)
 		return err
 	}
 
@@ -487,6 +553,10 @@ func ValidateTxVersionAtHeight(tx *Transaction, height, ringCTV4ActivationHeight
 	if tx.IsLPoDPosition() || tx.IsLPoDPayout() {
 		return tx.Validate()
 	}
+	if tx.IsFinalityParticipation() {
+		// Signature and historical committee validation belong to the Engine.
+		return tx.Validate()
+	}
 
 	// Stake transactions do not use the legacy spend proof that APD-002
 	// replaces.  Keep them valid across the activation boundary.
@@ -538,6 +608,21 @@ func ValidateTxVersionAtHeight(tx *Transaction, height, ringCTV4ActivationHeight
 		if slashSettlementHeight < amountBindingHeight || clsagHeight == 0 ||
 			slashSettlementHeight < clsagHeight {
 			return fmt.Errorf("stake slash settlement activation must follow CLSAG and amount binding")
+		}
+		return tx.Validate()
+	}
+	if tx.IsStakeSlashSettlementV2() {
+		penaltyHeight := uint64(0)
+		if len(activations) > 5 {
+			penaltyHeight = activations[5]
+		}
+		if penaltyHeight == 0 || height < penaltyHeight {
+			return fmt.Errorf("stake slash settlement v2 is not active")
+		}
+		if amountBindingHeight == 0 || height < amountBindingHeight ||
+			clsagHeight == 0 || penaltyHeight < amountBindingHeight ||
+			penaltyHeight < clsagHeight {
+			return fmt.Errorf("stake slash settlement v2 activation must follow CLSAG and amount binding")
 		}
 		return tx.Validate()
 	}

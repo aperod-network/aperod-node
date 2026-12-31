@@ -167,6 +167,7 @@ func TestCreateGenesisBlock_WithAllocations(t *testing.T) {
 	}
 	if block == nil {
 		t.Fatal("CreateGenesisBlock returned nil")
+		return
 	}
 	if block.Header.Height != 0 {
 		t.Errorf("genesis height = %d, want 0", block.Header.Height)

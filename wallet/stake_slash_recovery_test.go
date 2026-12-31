@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/aperod/aperod/core"
@@ -125,29 +126,54 @@ func TestRecoverAndSpendStakeSlashRemainderOutputInCLSAGV13(t *testing.T) {
 
 	// Double-sign proof and canonical settlement.
 	parentHeader := core.BlockHeader{
-		Version: core.WitnessHeaderVersion, Height: 11, PrevHash: genesis,
-		MerkleRoot: crypto.HashStr("parent"), Timestamp: 1_700_000_011, Round: 11, ValidatorPub: valPub,
+		Height: 11, PrevHash: genesis,
+		MerkleRoot: core.MerkleRoot(nil), Timestamp: 1_700_000_011, Round: 11, ValidatorPub: valPub,
 	}
 	_ = parentHeader.Sign(valPriv)
 	first := core.BlockHeader{
-		Version: core.WitnessHeaderVersion, Height: 12, PrevHash: parentHeader.Hash(),
-		MerkleRoot: crypto.HashStr("a"), Timestamp: 1_700_000_012, Round: 12, ValidatorPub: valPub,
+		Height: 12, PrevHash: parentHeader.Hash(),
+		MerkleRoot: core.MerkleRoot(nil), Timestamp: 1_700_000_012, Round: 12, ValidatorPub: valPub,
 	}
 	second := core.BlockHeader{
-		Version: core.WitnessHeaderVersion, Height: 12, PrevHash: parentHeader.Hash(),
-		MerkleRoot: crypto.HashStr("b"), Timestamp: 1_700_000_012, Round: 12, ValidatorPub: valPub,
+		Height: 12, PrevHash: parentHeader.Hash(),
+		MerkleRoot: core.MerkleRoot(nil), Timestamp: 1_700_000_013, Round: 12, ValidatorPub: valPub,
 	}
 	_ = first.Sign(valPriv)
 	_ = second.Sign(valPriv)
 	proof := core.SlashBlockProof{First: first, Second: second}
 	registry.SetSlashProofVerifier(func(p core.SlashBlockProof, inclusionHeight uint64) (core.VerifiedSlashBlockProof, error) {
+		bodies := map[crypto.Hash32]core.Block{
+			p.First.Hash():  {Header: p.First},
+			p.Second.Hash(): {Header: p.Second},
+		}
+		checkpoint := crypto.HashStr("wallet-test-checkpoint")
 		return core.VerifySlashBlockProof(p, core.SlashBlockContext{
 			Genesis: genesis, ActivationHeight: 12, InclusionHeight: inclusionHeight,
 			Retention: core.SlashBlockUntilCollateralReturn, InclusionParentHash: first.Hash(),
-			ValidateRetainedCollateral: func(crypto.Hash32, uint64, crypto.ValidatorPubKey, uint64) error { return nil },
-			Parent:                     parentHeader, ParentHash: parentHeader.Hash(), CanonicalHash: first.Hash(),
-			Committee:         []crypto.ValidatorPubKey{valPub},
-			ValidateCandidate: func(crypto.Hash32, core.BlockHeader) error { return nil },
+			CheckpointHash: checkpoint,
+			ValidateRetainedCollateral: func(parentHash crypto.Hash32, parentHeight uint64,
+				validator crypto.ValidatorPubKey, offense uint64) error {
+				if parentHash != first.Hash() || parentHeight != first.Height ||
+					offense != first.Height || !validator.Equals(valPub) {
+					return fmt.Errorf("wrong retained-collateral context")
+				}
+				return nil
+			},
+			ValidateStateCheckpoint: func(height uint64, hash crypto.Hash32, activation uint64) error {
+				if height != 11 || hash != checkpoint || activation != 12 {
+					return fmt.Errorf("wrong replay checkpoint")
+				}
+				return nil
+			},
+			Parent: parentHeader, ParentHash: parentHeader.Hash(), CanonicalHash: first.Hash(),
+			Committee: []crypto.ValidatorPubKey{valPub},
+			ValidateCandidate: func(parentHash crypto.Hash32, header core.BlockHeader) error {
+				candidate, ok := bodies[header.Hash()]
+				if parentHash != parentHeader.Hash() || !ok || candidate.Header.Hash() != header.Hash() {
+					return fmt.Errorf("candidate body mismatch")
+				}
+				return candidate.Validate()
+			},
 		})
 	})
 

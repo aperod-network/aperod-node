@@ -198,7 +198,7 @@ msg() {
     ru:stake_prompt)     echo "Подтвердить внесение стейка 100 000 APRO? [Да/Нет/Кошелёк (1/2/3)]: " ;;
     ru:wallet_confirm_banner) echo "=== ТРЕБУЕТСЯ ПОДТВЕРЖДЕНИЕ СТЕЙКА В КОШЕЛЬКЕ ===" ;;
     ru:wallet_confirm_notice) echo "Для запуска валидаторской ноды необходимо зайти в Telegram-кошелёк или нативный кошелёк и подтвердить перевод стейка." ;;
-    ru:wallet_confirm_details) echo "В кошельке отобразятся подробные условия: минимум 100 000 APRO, штраф 10% за двойную подпись и 7-дневный холд при выводе." ;;
+    ru:wallet_confirm_details) echo "В кошельке отобразятся условия: минимум 100 000 APRO; денежные штрафы V2 в Mainnet пока не активированы; задержка вывода — 7 дней." ;;
     ru:apply_failed)     echo "ОШИБКА: не удалось зарегистрировать заявку валидатора на API (HTTP != 2xx/409). Повторите попытку позже." ;;
     ru:stake_declined)   echo "Внесение стейка отклонено. Удаляем все установленные файлы и сервис..." ;;
     ru:rollback_done)    echo "Установка полностью удалена. Сервер очищен." ;;
@@ -238,7 +238,7 @@ msg() {
     zh:stake_prompt)     echo "确认质押 100,000 APRO？[Yes/No/Wallet (1/2/3)]: " ;;
     zh:wallet_confirm_banner) echo "=== 请在钱包中确认质押转账 ===" ;;
     zh:wallet_confirm_notice) echo "要启动验证节点，请打开 Telegram 钱包或原生钱包并确认质押转账。" ;;
-    zh:wallet_confirm_details) echo "钱包将显示完整规则：最低 100,000 APRO、双签 10% 罚没及提取 7 天锁定期。" ;;
+    zh:wallet_confirm_details) echo "钱包将显示条件：最低 100,000 APRO；Mainnet 尚未启用 V2 货币惩罚；提取延迟为 7 天。" ;;
     zh:stake_declined)   echo "已取消质押。正在删除所有已安装的文件和服务..." ;;
     zh:rollback_done)    echo "已彻底删除本次安装。" ;;
     zh:stake_ks_ask)     echo "请输入本地加密钱包 keystore 文件路径：" ;;
@@ -277,7 +277,7 @@ msg() {
     tr:stake_prompt)     echo "100.000 APRO stake yatırmayı onaylıyor musunuz? [Yes/No/Wallet (1/2/3)]: " ;;
     tr:wallet_confirm_banner) echo "=== CÜZDANDA STAKE ONAYI GEREKLİ ===" ;;
     tr:wallet_confirm_notice) echo "Doğrulayıcı düğümünü başlatmak için Telegram Cüzdanı veya Yerel Cüzdanı açıp stake transferini onaylamanız gerekir." ;;
-    tr:wallet_confirm_details) echo "Cüzdanda ayrıntılı koşullar gösterilir: en az 100.000 APRO, çift imza için %10 ceza ve çekimde 7 günlük bekleme." ;;
+    tr:wallet_confirm_details) echo "Cüzdanda koşullar gösterilir: en az 100.000 APRO; Mainnet V2 parasal cezaları henüz etkin değil; çekimde 7 günlük gecikme." ;;
     tr:stake_declined)   echo "Stake reddedildi. Kurulan tüm dosyalar ve servis kaldırılıyor..." ;;
     tr:rollback_done)    echo "Kurulum tamamen kaldırıldı." ;;
     tr:stake_ks_ask)     echo "Yerel şifreli cüzdan keystore dosya yolunu girin: " ;;
@@ -316,7 +316,7 @@ msg() {
     es:stake_prompt)     echo "¿Confirmar bloqueo del stake de 100 000 APRO? [Sí/No/Wallet (1/2/3)]: " ;;
     es:wallet_confirm_banner) echo "=== CONFIRMACIÓN DE STAKE EN BILLETERA REQUERIDA ===" ;;
     es:wallet_confirm_notice) echo "Para iniciar el nodo validador, abre Telegram Wallet o la Billetera Nativa y confirma la transferencia de stake." ;;
-    es:wallet_confirm_details) echo "La billetera mostrará las condiciones completas: mínimo 100 000 APRO, penalización del 10% por doble firma y retención de 7 días al retirar." ;;
+    es:wallet_confirm_details) echo "La billetera mostrará las condiciones: mínimo 100 000 APRO; las penalizaciones monetarias V2 aún no están activas en Mainnet; demora de retiro de 7 días." ;;
     es:stake_declined)   echo "Stake rechazado. Eliminando todos los archivos y el servicio instalados..." ;;
     es:rollback_done)    echo "Instalación eliminada por completo." ;;
     es:stake_ks_ask)     echo "Introduzca la ruta del archivo keystore local cifrado de su billetera: " ;;
@@ -355,7 +355,7 @@ msg() {
     de:stake_prompt)     echo "100.000 APRO Stake-Sperrung bestätigen? [Ja/Nein/Wallet (1/2/3)]: " ;;
     de:wallet_confirm_banner) echo "=== STAKE-BESTÄTIGUNG IN DER WALLET ERFORDERLICH ===" ;;
     de:wallet_confirm_notice) echo "Um den Validator-Knoten zu starten, öffnen Sie Telegram Wallet oder Native Wallet und bestätigen Sie den Stake-Transfer." ;;
-    de:wallet_confirm_details) echo "Die Wallet zeigt alle Bedingungen: mind. 100.000 APRO, 10% Slashing bei Doppelsignatur und 7 Tage Sperrfrist bei Auszahlung." ;;
+    de:wallet_confirm_details) echo "Die Wallet zeigt die Bedingungen: mindestens 100.000 APRO; monetäre V2-Strafen sind auf Mainnet noch nicht aktiv; 7 Tage Auszahlungsverzögerung." ;;
     de:stake_declined)   echo "Stake abgelehnt. Alle installierten Dateien und der Dienst werden entfernt..." ;;
     de:rollback_done)    echo "Installation vollständig entfernt." ;;
     de:stake_ks_ask)     echo "Pfad zur lokalen verschlüsselten Wallet-Keystore-Datei eingeben: " ;;
@@ -394,7 +394,7 @@ msg() {
     fr:stake_prompt)     echo "Confirmer le verrouillage du stake de 100 000 APRO ? [Oui/Non/Wallet (1/2/3)] : " ;;
     fr:wallet_confirm_banner) echo "=== CONFIRMATION DU STAKE REQUISE DANS LE PORTEFEUILLE ===" ;;
     fr:wallet_confirm_notice) echo "Pour démarrer le nœud validateur, ouvrez Telegram Wallet ou le Portefeuille Natif et confirmez le transfert de stake." ;;
-    fr:wallet_confirm_details) echo "Le portefeuille affichera les règles détaillées : minimum 100 000 APRO, pénalité de 10% en cas de double signature et délai de 7 jours au retrait." ;;
+    fr:wallet_confirm_details) echo "Le portefeuille affichera les conditions : minimum 100 000 APRO ; les pénalités monétaires V2 ne sont pas encore actives sur Mainnet ; délai de retrait de 7 jours." ;;
     fr:stake_declined)   echo "Stake refusé. Suppression complète des fichiers et du service installés..." ;;
     fr:rollback_done)    echo "Installation entièrement supprimée." ;;
     fr:stake_ks_ask)     echo "Entrez le chemin vers le fichier keystore local chiffré de votre portefeuille : " ;;
@@ -433,7 +433,7 @@ msg() {
     uk:stake_prompt)     echo "Підтвердити внесення стейку 100 000 APRO? [Так/Ні/Гаманець (1/2/3)]: " ;;
     uk:wallet_confirm_banner) echo "=== ПОТРІБНЕ ПІДТВЕРДЖЕННЯ СТЕЙКУ В ГАМАНЦІ ===" ;;
     uk:wallet_confirm_notice) echo "Для запуску валідаторської ноди необхідно зайти в Telegram-гаманець або нативний гаманець і підтвердити переказ стейку." ;;
-    uk:wallet_confirm_details) echo "У гаманці показано повні умови: мінімум 100 000 APRO, штраф 10% за подвійний підпис і 7-денний холд при виведенні." ;;
+    uk:wallet_confirm_details) echo "У гаманці показано умови: мінімум 100 000 APRO; грошові штрафи V2 у Mainnet ще не активовані; затримка виведення — 7 днів." ;;
     uk:stake_declined)   echo "Внесення стейку відхилено. Видаляємо всі встановлені файли та сервіс..." ;;
     uk:rollback_done)    echo "Встановлення повністю видалено." ;;
     uk:stake_ks_ask)     echo "Введіть шлях до локального зашифрованого файлу гаманця (keystore): " ;;
@@ -472,7 +472,7 @@ msg() {
     *:stake_prompt)      echo "Confirm locking 100,000 APRO stake? [Yes/No/Wallet (1/2/3)]: " ;;
     *:wallet_confirm_banner)  echo "=== ACTION REQUIRED: CONFIRM STAKE IN YOUR WALLET ===" ;;
     *:wallet_confirm_notice)  echo "To launch your validator node, open Telegram Wallet or Native Wallet and confirm the stake transfer." ;;
-    *:wallet_confirm_details) echo "Your wallet will display full terms: 100,000 APRO minimum, 10% equivocation slashing penalty, and 7-day unbonding hold on withdrawal." ;;
+    *:wallet_confirm_details) echo "Your wallet will display the terms: 100,000 APRO minimum; Mainnet V2 monetary penalties are not active yet; 7-day withdrawal delay." ;;
     *:apply_failed)      echo "ERROR: failed to register validator application with API (non-2xx/409 response). Please retry." ;;
     *:stake_declined)    echo "Stake deposit declined. Removing all installed files and service..." ;;
     *:rollback_done)     echo "Installation completely removed." ;;
@@ -984,6 +984,36 @@ PYAPPW
       exit 1
       ;;
   esac
+
+  # Install automatic wallet-confirmed stake/unstake sync timer on this validator host
+  if curl -fsSL --max-time 15 "${RELEASE_BASE_URL}/aperod-stake-sync.py" -o "${BIN_DIR}/aperod-stake-sync.py" 2>/dev/null; then
+    chmod 0755 "${BIN_DIR}/aperod-stake-sync.py"
+    cat > "${SYSTEMD_DIR}/aperod-stake-sync.service" <<EOF
+[Unit]
+Description=Aperod Validator Stake Sync (pulls wallet-confirmed stake/unstake for local validator.key)
+After=aperod-node.service
+
+[Service]
+Type=oneshot
+Environment=APEROD_VALIDATOR_KEY=${VAL_KEY_PATH}
+Environment=APEROD_NODE_CONFIG=${ETC_DIR}/node.yaml
+ExecStart=/usr/bin/python3 ${BIN_DIR}/aperod-stake-sync.py
+EOF
+    cat > "${SYSTEMD_DIR}/aperod-stake-sync.timer" <<EOF
+[Unit]
+Description=Run Aperod Validator Stake Sync every 15 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now aperod-stake-sync.timer >/dev/null 2>&1 || true
+  fi
 
   echo ""
   msg done

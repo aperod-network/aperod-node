@@ -183,6 +183,7 @@ PROM_GROUP="$(id -gn "$PROM_USER")"
 
 PERSISTENT_CONFIG_CHANGED=1
 install -d -m 0755 -o root -g "$PROM_GROUP" /etc/prometheus/rules
+install -d -m 0750 -o root -g "$PROM_GROUP" /etc/prometheus/targets
 install -o root -g "$PROM_GROUP" -m 0640 "$SOURCE_DIR/prometheus.yml" /etc/prometheus/prometheus.yml
 install -o root -g "$PROM_GROUP" -m 0640 "$SOURCE_DIR/aperod-mainnet-alerts.yml" /etc/prometheus/rules/aperod-mainnet.yml
   /usr/local/bin/promtool check rules /etc/prometheus/rules/aperod-mainnet.yml

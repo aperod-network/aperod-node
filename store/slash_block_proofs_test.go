@@ -11,6 +11,104 @@ import (
 	"github.com/aperod/aperod/crypto"
 )
 
+type testSlashReplaySession struct {
+	height                uint64
+	hash                  crypto.Hash32
+	validate              func(core.Block) error
+	mutateAfterValidation bool
+	rootOverride          crypto.Hash32
+}
+
+func (s *testSlashReplaySession) Tip() (uint64, crypto.Hash32) {
+	return s.height, s.hash
+}
+
+func (s *testSlashReplaySession) StateRoot() (crypto.Hash32, error) {
+	if s.rootOverride != (crypto.Hash32{}) {
+		return s.rootOverride, nil
+	}
+	return crypto.HashBytes([]byte("test replay state"), s.hash[:]), nil
+}
+
+func (s *testSlashReplaySession) ApplyCanonicalBlock(block core.Block) error {
+	if block.Header.Height != s.height+1 || block.Header.PrevHash != s.hash {
+		return fmt.Errorf("test replay received a non-extending canonical block")
+	}
+	s.height, s.hash = block.Header.Height, block.Hash()
+	s.rootOverride = crypto.Hash32{}
+	return nil
+}
+
+func (s *testSlashReplaySession) ForkAtTip() (SlashReplayBranch, error) {
+	return &testSlashReplayBranch{
+		height: s.height, hash: s.hash, validate: s.validate,
+		mutateAfterValidation: s.mutateAfterValidation, rootOverride: s.rootOverride,
+	}, nil
+}
+
+func (s *testSlashReplaySession) Close() error { return nil }
+
+type testSlashReplayBranch struct {
+	height                uint64
+	hash                  crypto.Hash32
+	validate              func(core.Block) error
+	mutateAfterValidation bool
+	mutated               bool
+	rootOverride          crypto.Hash32
+}
+
+func (b *testSlashReplayBranch) Tip() (uint64, crypto.Hash32) {
+	return b.height, b.hash
+}
+
+func (b *testSlashReplayBranch) StateRoot() (crypto.Hash32, error) {
+	if b.rootOverride != (crypto.Hash32{}) && !b.mutated {
+		return b.rootOverride, nil
+	}
+	hash := b.hash
+	if b.mutated {
+		hash = crypto.HashBytes([]byte("mutated test state"), hash[:])
+	}
+	return crypto.HashBytes([]byte("test replay state"), hash[:]), nil
+}
+
+func (b *testSlashReplayBranch) ValidateCandidate(block core.Block) error {
+	if block.Header.Height != b.height+1 || block.Header.PrevHash != b.hash {
+		return fmt.Errorf("test candidate does not extend replayed parent")
+	}
+	if b.validate != nil {
+		if err := b.validate(block); err != nil {
+			return err
+		}
+	}
+	if b.mutateAfterValidation {
+		b.mutated = true
+	}
+	return nil
+}
+
+func (b *testSlashReplayBranch) Close() error { return nil }
+
+func testSlashStateCheckpoint(
+	genesis crypto.Hash32,
+	activationHeight uint64,
+	height uint64,
+	blockHash crypto.Hash32,
+) core.SlashStateCheckpoint {
+	sections := make([]core.SlashStateSection, 0, len(core.SlashStateCheckpointSections()))
+	for _, name := range core.SlashStateCheckpointSections() {
+		sections = append(sections, core.SlashStateSection{
+			Name: name, Digest: crypto.HashBytes([]byte("test checkpoint section"), []byte(name)),
+		})
+	}
+	root, _ := core.ComputeSlashStateRoot(sections)
+	return core.SlashStateCheckpoint{
+		Version: core.SlashStateCheckpointVersion, Genesis: genesis,
+		ActivationHeight: activationHeight, Height: height, BlockHash: blockHash,
+		StateRoot: root, Sections: sections,
+	}
+}
+
 // Native-storage fixture only; this is not a funded replay or debit test.
 func nativeSlashBlockFixture(t *testing.T) (string, *DB, core.SlashBlockProof, SlashBlockRules) {
 	t.Helper()
@@ -71,9 +169,28 @@ func nativeSlashBlockFixtureWithKey(t *testing.T) (string, *DB, core.SlashBlockP
 	}); err != nil {
 		t.Fatal(err)
 	}
+	_, forkIdentity, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkReplacement, forkReplacementPub, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: blocks[0].Hash(), Height: 2, Parent: blocks[1].Hash(),
+		Identity: forkIdentity, Replacement: forkReplacementPub,
+		RegistrySHA256: crypto.HashBytes([]byte("test registry")),
+	}
+	authorityFork.Possession, err = forkReplacement.Sign(authorityFork.Message())
+	if err != nil {
+		t.Fatal(err)
+	}
 	proof := core.SlashBlockProof{First: blocks[2].Header, Second: conflicting.Header}
+	checkpoint := testSlashStateCheckpoint(blocks[0].Hash(), 2, 1, blocks[1].Hash())
 	rules := SlashBlockRules{
 		Genesis: blocks[0].Hash(), ActivationHeight: 2, Retention: core.SlashBlockUntilCollateralReturn,
+		AuthorityFork: authorityFork,
 		// Native-storage control, not proof of funded collateral. The
 		// production callback must restore authenticated collateral state.
 		ValidateRetainedCollateral: func(hash crypto.Hash32, height uint64, validator crypto.ValidatorPubKey, offense uint64) error {
@@ -82,13 +199,26 @@ func nativeSlashBlockFixtureWithKey(t *testing.T) (string, *DB, core.SlashBlockP
 			}
 			return nil
 		},
-		ValidateCandidate: func(parent, candidate core.Block) error {
-			if parent.Hash() != candidate.Header.PrevHash ||
-				parent.Header.Height+1 != candidate.Header.Height ||
-				!bytes.Equal(candidate.Header.ValidatorPub, public) {
-				return fmt.Errorf("wrong fixture parent or proposer")
+		AuthenticateStateCheckpoint: func(height uint64, hash crypto.Hash32, activation uint64) (core.SlashStateCheckpoint, error) {
+			if height != 1 || hash != blocks[1].Hash() || activation != 2 {
+				return core.SlashStateCheckpoint{}, fmt.Errorf("wrong replay checkpoint")
 			}
-			return nil
+			return checkpoint, nil
+		},
+		OpenSlashReplay: func(gotCheckpoint core.SlashStateCheckpoint) (SlashReplaySession, error) {
+			if gotCheckpoint.Height != 1 || gotCheckpoint.BlockHash != blocks[1].Hash() ||
+				gotCheckpoint.ActivationHeight != 2 || gotCheckpoint.StateRoot != checkpoint.StateRoot {
+				return nil, fmt.Errorf("wrong replay opener boundary")
+			}
+			return &testSlashReplaySession{
+				height: 1, hash: blocks[1].Hash(), rootOverride: checkpoint.StateRoot,
+				validate: func(candidate core.Block) error {
+					if !bytes.Equal(candidate.Header.ValidatorPub, public) {
+						return fmt.Errorf("wrong fixture proposer")
+					}
+					return nil
+				},
+			}, nil
 		},
 	}
 	if _, err := db.VerifyPendingSlashBlockProof(proof, rules); err != nil {
@@ -144,6 +274,30 @@ func TestPendingSlashBlockProofLoadsChunkedCandidateBodyFromCanonicalCarrier(t *
 	}
 	if _, err := db.VerifyPendingSlashBlockProof(proof, rules); err != nil {
 		t.Fatalf("chunk-carried candidate body did not verify: %v", err)
+	}
+}
+
+func TestPendingSlashBlockProofFailsBeforeBranchChecksWhenCheckpointReplayFails(t *testing.T) {
+	_, db, proof, rules, _ := nativeSlashBlockFixtureWithKey(t)
+	candidateCalls := 0
+	rules.AuthenticateStateCheckpoint = func(height uint64, hash crypto.Hash32, activation uint64) (core.SlashStateCheckpoint, error) {
+		if height != 1 || hash == (crypto.Hash32{}) || activation != 2 {
+			t.Fatalf("checkpoint callback received wrong canonical boundary: height=%d hash=%x activation=%d",
+				height, hash, activation)
+		}
+		return core.SlashStateCheckpoint{}, fmt.Errorf("synthetic checkpoint state unavailable")
+	}
+	rules.OpenSlashReplay = func(core.SlashStateCheckpoint) (SlashReplaySession, error) {
+		return &testSlashReplaySession{
+			height: 1, hash: proof.First.PrevHash,
+			validate: func(core.Block) error { candidateCalls++; return nil },
+		}, nil
+	}
+	if _, err := db.VerifyPendingSlashBlockProof(proof, rules); err == nil {
+		t.Fatal("proof accepted when its authenticated checkpoint could not be restored")
+	}
+	if candidateCalls != 0 {
+		t.Fatalf("candidate branches were checked without checkpoint state: calls=%d", candidateCalls)
 	}
 }
 
@@ -205,9 +359,15 @@ func TestPendingSlashBlockProofRejectsMissingOrInvalidHistory(t *testing.T) {
 		{"no-retention-validator", func(_ *testing.T, _ *DB, _ *core.SlashBlockProof, r *SlashBlockRules) {
 			r.ValidateRetainedCollateral = nil
 		}},
-		{"no-full-validator", func(_ *testing.T, _ *DB, _ *core.SlashBlockProof, r *SlashBlockRules) { r.ValidateCandidate = nil }},
+		{"no-full-validator", func(_ *testing.T, _ *DB, _ *core.SlashBlockProof, r *SlashBlockRules) { r.OpenSlashReplay = nil }},
 		{"rejected-branch", func(_ *testing.T, _ *DB, _ *core.SlashBlockProof, r *SlashBlockRules) {
-			r.ValidateCandidate = func(_, _ core.Block) error { return fmt.Errorf("invalid historical branch") }
+			r.OpenSlashReplay = func(checkpoint core.SlashStateCheckpoint) (SlashReplaySession, error) {
+				return &testSlashReplaySession{
+					height: checkpoint.Height, hash: checkpoint.BlockHash,
+					rootOverride: checkpoint.StateRoot,
+					validate:     func(core.Block) error { return fmt.Errorf("invalid historical branch") },
+				}, nil
+			}
 		}},
 		{"parent-index", func(t *testing.T, db *DB, _ *core.SlashBlockProof, _ *SlashBlockRules) {
 			if err := db.putSync(heightKey(1), make([]byte, 32)); err != nil {
@@ -255,19 +415,28 @@ func TestPendingSlashBlockProofRejectsMissingOrInvalidHistory(t *testing.T) {
 
 func TestPendingSlashBlockProofPinsBothBranchesToOneSnapshot(t *testing.T) {
 	_, db, p, rules := nativeSlashBlockFixture(t)
-	validate := rules.ValidateCandidate
 	calls := 0
-	rules.ValidateCandidate = func(parent, candidate core.Block) error {
-		calls++
-		if calls == 1 {
-			// Simulate an independent writer changing the durable parent while
-			// verification holds an older immutable LevelDB snapshot.
-			hash := parent.Hash()
-			if err := db.putSync(append(append([]byte(nil), prefixBlock...), hash[:]...), []byte("{}")); err != nil {
-				return err
-			}
+	rules.OpenSlashReplay = func(checkpoint core.SlashStateCheckpoint) (SlashReplaySession, error) {
+		if checkpoint.Height != 1 || checkpoint.BlockHash != p.First.PrevHash ||
+			checkpoint.ActivationHeight != 2 {
+			return nil, fmt.Errorf("wrong checkpoint opener boundary")
 		}
-		return validate(parent, candidate)
+		return &testSlashReplaySession{
+			height: checkpoint.Height, hash: checkpoint.BlockHash,
+			rootOverride: checkpoint.StateRoot,
+			validate: func(candidate core.Block) error {
+				calls++
+				if calls == 1 {
+					// Simulate an independent writer changing the durable parent while
+					// verification holds an older immutable LevelDB snapshot.
+					parentHash := candidate.Header.PrevHash
+					if err := db.putSync(append(append([]byte(nil), prefixBlock...), parentHash[:]...), []byte("{}")); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		}, nil
 	}
 	if _, err := db.VerifyPendingSlashBlockProof(p, rules); err != nil || calls != 2 {
 		t.Fatalf("mixed storage generations during branch verification: calls=%d err=%v", calls, err)
@@ -415,7 +584,13 @@ func TestPendingSlashBlockProofJournalRefusesInvalidAndCorruptEvidence(t *testin
 	_, db, p, rules := nativeSlashBlockFixture(t)
 	before := slashBlockDBImage(t, db)
 	reject := rules
-	reject.ValidateCandidate = func(_, _ core.Block) error { return fmt.Errorf("invalid branch") }
+	reject.OpenSlashReplay = func(checkpoint core.SlashStateCheckpoint) (SlashReplaySession, error) {
+		return &testSlashReplaySession{
+			height: checkpoint.Height, hash: checkpoint.BlockHash,
+			rootOverride: checkpoint.StateRoot,
+			validate:     func(core.Block) error { return fmt.Errorf("invalid branch") },
+		}, nil
+	}
 	if ref, err := db.SavePendingSlashBlockProof(p, reject); err == nil ||
 		ref != (PendingSlashBlockRef{}) {
 		t.Fatal("rejected candidate created a pending proof")

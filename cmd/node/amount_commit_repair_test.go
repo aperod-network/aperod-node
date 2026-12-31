@@ -130,6 +130,7 @@ func TestValidateAmountCommits_PatchesInMemoryAndStore(t *testing.T) {
 	u := utxos.Get(txHash, 0)
 	if u == nil {
 		t.Fatal("UTXO missing from set after repair")
+		return
 	}
 	if u.AmountCommit != blockCommit {
 		t.Errorf("in-memory AmountCommit = %x, want %x", u.AmountCommit, blockCommit)
@@ -230,6 +231,7 @@ func TestValidateAmountCommits_RepairSurvivesNextCleanStartup(t *testing.T) {
 	u2 := utxos2.Get(txHash, 0)
 	if u2 == nil {
 		t.Fatal("phase 2: UTXO missing from set")
+		return
 	}
 	if u2.AmountCommit != blockCommit {
 		t.Errorf("phase 2: AmountCommit after ReconcileWithStore = %x, want %x "+

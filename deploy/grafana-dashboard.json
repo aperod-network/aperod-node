@@ -70,8 +70,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_chain_height",
-          "legendFormat": "высота"
+          "expr": "aperod_chain_height{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
+          "legendFormat": "высота",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -130,8 +132,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_mempool_size",
-          "legendFormat": "мемпул"
+          "expr": "aperod_mempool_size{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
+          "legendFormat": "мемпул",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -189,8 +193,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_peer_count",
-          "legendFormat": "пиры"
+          "expr": "aperod_peer_count{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
+          "legendFormat": "пиры",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -262,8 +268,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_monitor_online{job=\"aperod-validator-health\"}",
-          "legendFormat": "валидатор"
+          "expr": "aperod_validator_monitor_online{job=\"aperod-validator-health\",instance=\"127.0.0.1:18547\"}",
+          "legendFormat": "валидатор",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -301,7 +309,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_chain_height",
+          "expr": "aperod_chain_height{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
           "legendFormat": "высота"
         }
       ]
@@ -340,7 +348,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_count_active",
+          "expr": "aperod_validator_count_active{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
           "legendFormat": "активные"
         },
         {
@@ -348,7 +356,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_count_total",
+          "expr": "aperod_validator_count_total{job=\"aperod-node\",instance=\"127.0.0.1:18545\"}",
           "legendFormat": "всего"
         }
       ]
@@ -471,6 +479,7 @@
     {
       "id": 9,
       "title": "Ежедневные выплаты — детали",
+      "description": "Суммы показываются только после завершённого финализированного дневного аудита. Число хранителей — уникальные кошельки с подтверждённой выплатой; общая выплата включает валидаторов и хранителей.",
       "type": "stat",
       "gridPos": {
         "h": 4,
@@ -499,7 +508,68 @@
             "fixedColor": "blue"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APRO валидаторам"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 8
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APRO хранителям"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 8
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APRO всем выплачено"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 8
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APRO комиссий сожжено"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 8
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APRO сожжено намеренно"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 8
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -507,15 +577,15 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_daily_payout_validators_paid",
-          "legendFormat": "Валидаторов выплачено"
+          "expr": "aperod_daily_payout_validators_paid and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
+          "legendFormat": "Валидаторов с выплатой"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_daily_payout_total_reward_apr",
+          "expr": "aperod_daily_payout_total_reward_apr and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
           "legendFormat": "APRO валидаторам"
         },
         {
@@ -523,8 +593,40 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_daily_payout_total_fees_apr",
-          "legendFormat": "APRO комиссии"
+          "expr": "aperod_daily_payout_total_guardian_apr and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
+          "legendFormat": "APRO хранителям"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "aperod_daily_payout_guardians_paid and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1) and on(job, instance, service) (aperod_daily_payout_guardian_count_available == 1)",
+          "legendFormat": "Хранителей с выплатой"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "aperod_daily_payout_total_paid_apr and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
+          "legendFormat": "APRO всем выплачено"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "aperod_daily_payout_total_fees_apr and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
+          "legendFormat": "APRO комиссий сожжено"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "aperod_daily_payout_total_intentional_burn_apr and on(job, instance, service) (aperod_daily_payout_financial_audit_available == 1)",
+          "legendFormat": "APRO сожжено намеренно"
         },
         {
           "datasource": {
@@ -1685,8 +1787,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_monitor_sync_healthy{job=\"aperod-validator-health\"}",
-          "legendFormat": "синхронизация"
+          "expr": "aperod_validator_monitor_sync_healthy{job=\"aperod-validator-health\",instance=\"127.0.0.1:18547\"}",
+          "legendFormat": "синхронизация",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1742,8 +1846,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_monitor_peer_sync_lag_blocks_max{job=\"aperod-validator-health\"}",
-          "legendFormat": "блоков"
+          "expr": "aperod_validator_monitor_peer_sync_lag_blocks_max{job=\"aperod-validator-health\",instance=\"127.0.0.1:18547\"}",
+          "legendFormat": "блоков",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1816,8 +1922,10 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "aperod_validator_monitor_validator_mode_enabled{job=\"aperod-validator-health\"}",
-          "legendFormat": "режим"
+          "expr": "aperod_validator_monitor_validator_mode_enabled{job=\"aperod-validator-health\",instance=\"127.0.0.1:18547\"}",
+          "legendFormat": "режим",
+          "instant": true,
+          "range": false
         }
       ]
     }

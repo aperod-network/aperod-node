@@ -344,7 +344,7 @@ func TestDailyAuditBoundarySearchDoesNotReadPrunedPreIntervalBody(t *testing.T) 
 }
 
 func TestDailyAuditTimestampMisorderInCertifiedRangeFailsClosed(t *testing.T) {
-	db, server, _, _ := makeDailyAuditBenchmarkFixture(t, 2, 0, 0, 1, 8, 0, true)
+	db, server, _, _ := makeDailyAuditBenchmarkFixture(t, 3, 0, 0, 1, 8, 0, true)
 	t.Cleanup(func() { testutil.CleanupClose(t, db) })
 	recorder := httptest.NewRecorder()
 	server.restLPoDAuditDaily(recorder, authenticatedDailyAuditRequest())
@@ -544,31 +544,28 @@ func makeDailyAuditBenchmarkFixtureWithOptions(
 		}
 	}
 
-	// Height zero is the signed opening anchor. Heights 1..includedBlocks are
-	// the interval; the final height is the signed 20:00 closing witness.
-	firstIncludedHeight := uint64(preludeBlocks + 1)
+	// Heights 0..preludeBlocks predate the interval (< start). Height preludeBlocks+1
+	// is the opening anchor at start (prior day's settlement block). Heights
+	// firstIncludedHeight..closingHeight-1 are the included blocks ending with the
+	// day's closing settlement block at end; closingHeight is the closing witness (> end).
+	openingAnchorHeight := uint64(preludeBlocks + 1)
+	firstIncludedHeight := openingAnchorHeight + 1
 	closingHeight := firstIncludedHeight + uint64(includedBlocks)
 	lastHeight := closingHeight + uint64(tailBlocks)
 	for height := uint64(0); height <= lastHeight; height++ {
 		var timestamp time.Time
-		if height <= uint64(preludeBlocks) {
-			timestamp = start.Add(time.Duration(int64(height)-int64(preludeBlocks)-1) * 3 * time.Second)
+		if height < openingAnchorHeight {
+			timestamp = start.Add(time.Duration(int64(height)-int64(openingAnchorHeight)) * 3 * time.Second)
+		} else if height == openingAnchorHeight {
+			timestamp = start
+		} else if height >= closingHeight {
+			timestamp = end.Add(time.Duration(height-closingHeight+1) * 3 * time.Second)
+		} else if height == closingHeight-1 {
+			timestamp = end
 		} else {
 			includedOffset := height - firstIncludedHeight
-			if includedOffset > uint64(includedBlocks) {
-				includedOffset = uint64(includedBlocks)
-			}
-			if height >= closingHeight {
-				timestamp = end.Add(time.Duration(height-closingHeight) * 3 * time.Second)
-			} else {
-				offset := dayNanos * int64(includedOffset) / int64(includedBlocks)
-				timestamp = start.Add(time.Duration(offset))
-			}
-		}
-		if height == 0 && preludeBlocks == 0 {
-			// Height zero is the immediately preceding opening anchor in the
-			// common benchmark scenario.
-			timestamp = start.Add(-3 * time.Second)
+			offset := dayNanos * int64(includedOffset+1) / int64(includedBlocks)
+			timestamp = start.Add(time.Duration(offset))
 		}
 		if misorderFirstIncluded {
 			switch height {

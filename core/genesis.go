@@ -19,7 +19,7 @@ type StakingGenesisConfig struct {
 	EpochLength     uint64 `yaml:"epoch_length"`      // blocks between set updates
 	ChurnLimit      int    `yaml:"churn_limit"`       // max new activations per epoch
 	UnbondingBlocks uint64 `yaml:"unbonding_blocks"`  // withdrawal lock duration in blocks
-	SlashPercent    int    `yaml:"slash_percent"`     // % slashed for proven double-sign
+	SlashPercent    int    `yaml:"slash_percent"`     // legacy compatibility only; not the V2 Mainnet penalty schedule
 	GenesisStakeAPR uint64 `yaml:"genesis_stake_apr"` // stake credited to genesis validators
 }
 

@@ -55,6 +55,51 @@ func TestValidateChainBootstrap(t *testing.T) {
 	})
 }
 
+func TestLegacyTenPercentSlashSettlementRetiredOnAllNetworks(t *testing.T) {
+	if err := validateLegacySlashSettlementActivation(Mainnet, 300); err == nil ||
+		!strings.Contains(err.Error(), "fixed 10% settlement must remain disabled") {
+		t.Fatalf("legacy Mainnet slash settlement was not rejected: %v", err)
+	}
+	if err := validateLegacySlashSettlementActivation(Mainnet, 0); err != nil {
+		t.Fatalf("disabled legacy Mainnet settlement was rejected: %v", err)
+	}
+	for _, network := range []Network{Testnet, Devnet} {
+		if err := validateLegacySlashSettlementActivation(network, 300); err == nil {
+			t.Fatalf("legacy settlement was accepted on %s", network)
+		}
+	}
+}
+
+func TestMainnetValidatorPenaltyForksRequireCoordinatedRelease(t *testing.T) {
+	cases := []struct {
+		name      string
+		keyImage  uint64
+		migration uint64
+		penalty   uint64
+		wantField string
+	}{
+		{"stake key image", 100, 0, 0, "stake_key_image_v4_activation_height"},
+		{"collateral migration", 0, 200, 0, "stake_collateral_migration_v1_activation_height"},
+		{"penalty schedule", 0, 0, 300, "validator_penalty_v2_activation_height"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateMainnetPenaltyActivations(Mainnet, tc.keyImage, tc.migration, tc.penalty)
+			if err == nil || !strings.Contains(err.Error(), tc.wantField) {
+				t.Fatalf("unapproved Mainnet fork was not rejected: %v", err)
+			}
+		})
+	}
+	if err := validateMainnetPenaltyActivations(Mainnet, 0, 0, 0); err != nil {
+		t.Fatalf("all-disabled Mainnet schedule rejected: %v", err)
+	}
+	for _, network := range []Network{Testnet, Devnet} {
+		if err := validateMainnetPenaltyActivations(network, 100, 200, 300); err != nil {
+			t.Fatalf("%s test activation rejected: %v", network, err)
+		}
+	}
+}
+
 func TestValidate_RewardAuthorizationActivation(t *testing.T) {
 	validRewardAddress := func(t *testing.T, network crypto.NetworkByte) string {
 		t.Helper()

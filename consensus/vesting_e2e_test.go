@@ -104,6 +104,7 @@ func TestHandleIncomingBlock_LockedGenesisSpendRejected(t *testing.T) {
 	genesisUTXO := utxos.GetByPubKey(spendPub)
 	if genesisUTXO == nil {
 		t.Fatal("genesis team UTXO not in byPubKey index after ApplyBlock — test setup broken")
+		return
 	}
 	genesisCommit := genesisUTXO.AmountCommit
 
@@ -255,6 +256,7 @@ func TestHandleIncomingBlock_UnlockedGenesisSpendPassesVestingCheck(t *testing.T
 	genesisUTXO := utxos.GetByPubKey(spendPub)
 	if genesisUTXO == nil {
 		t.Fatal("genesis team UTXO not found — test setup broken")
+		return
 	}
 	genesisCommit := genesisUTXO.AmountCommit
 

@@ -59,17 +59,12 @@ func TestValidateVersionWithSalesSlashSettlementGate(t *testing.T) {
 	}
 }
 
-// TestMainnetCopyRehearsalSnapshotMigrationSlashRecoveryAndViewChange rehearses
-// the complete Mainnet upgrade sequence on an isolated LevelDB copy using the
-// canonical Mainnet genesis hash and realistic future activation heights:
-//  1. Load persisted LevelDB UTXO snapshot + RegistrySnapshot (including seeded Mainnet validator)
-//  2. Execute owner-authorized V2 collateral migration at H_mig = 4_500_000
-//  3. Execute canonical 10% slash settlement at H_slash = 4_530_000 gated by validateVersionWithSales
-//  4. Recover 90% remainder in owner wallet and spend via real CLSAG v13 transaction
-//  5. Execute 4-validator BFT view-change at H_vc = 4_530_000 with restart-persisted prepared lock
-//  6. Reopen persisted registry snapshot and confirm replay fence & exited state survive restart.
-func TestMainnetCopyRehearsalSnapshotMigrationSlashRecoveryAndViewChange(t *testing.T) {
-	// Canonical live Mainnet genesis observed on OVH 146.59.82.116.
+// TestLegacySlashSettlementSyntheticLifecycleAndViewChange exercises the
+// retired fixed-10% v1 settlement against generated in-memory state. It does
+// not load a Mainnet snapshot, validate the new penalty model, or prove Mainnet
+// readiness; the production activation gate must remain disabled.
+func TestLegacySlashSettlementSyntheticLifecycleAndViewChange(t *testing.T) {
+	// This genesis identifier binds the synthetic proof context only.
 	mainnetGenesisRaw, err := hex.DecodeString("c8fde86c1764a5603eabd6d9c56c9e47b4cf06d88d299a55665694473e2c512f")
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +90,7 @@ func TestMainnetCopyRehearsalSnapshotMigrationSlashRecoveryAndViewChange(t *test
 	registry := core.NewValidatorRegistry()
 	registry.SetUTXOSet(utxos)
 
-	// Seeded Mainnet validator (stake_generation=0) + second UTXO-backed validator.
+	// Synthetic seeded validator (stake_generation=0) + UTXO-backed validator.
 	_, seededPub, err := crypto.GenerateValidatorKey()
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +162,7 @@ func TestMainnetCopyRehearsalSnapshotMigrationSlashRecoveryAndViewChange(t *test
 		totalStake += amt
 	}
 
-	// Persist initial Mainnet snapshot and reload into a fresh registry & UTXO set.
+	// Persist a synthetic snapshot and reload into a fresh registry & UTXO set.
 	initialSnap := core.RegistrySnapshot{
 		Validators: map[string]*core.ValidatorEntry{
 			seededPub.Hex(): {
@@ -273,7 +268,9 @@ func TestMainnetCopyRehearsalSnapshotMigrationSlashRecoveryAndViewChange(t *test
 		return core.VerifySlashBlockProof(p, core.SlashBlockContext{
 			Genesis: mainnetGenesis, ActivationHeight: slashActivation - 1, InclusionHeight: inclusionHeight,
 			Retention: core.SlashBlockUntilCollateralReturn, InclusionParentHash: first.Hash(),
+			CheckpointHash:             crypto.HashStr("rehearsal-checkpoint"),
 			ValidateRetainedCollateral: func(crypto.Hash32, uint64, crypto.ValidatorPubKey, uint64) error { return nil },
+			ValidateStateCheckpoint:    func(uint64, crypto.Hash32, uint64) error { return nil },
 			Parent:                     parentHeader, ParentHash: parentHeader.Hash(), CanonicalHash: first.Hash(),
 			Committee:         committee,
 			ValidateCandidate: func(crypto.Hash32, core.BlockHeader) error { return nil },

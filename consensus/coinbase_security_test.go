@@ -344,6 +344,7 @@ func TestLocalProductionBuildsAuthorizedValidatorReward(t *testing.T) {
 	block := chain.GetByHeight(1)
 	if block == nil {
 		t.Fatal("produced block missing")
+		return
 	}
 	if len(block.Txs) != 1 {
 		t.Fatalf("produced block tx count = %d, want exactly one authorized reward", len(block.Txs))
@@ -523,6 +524,7 @@ func TestConsecutiveLocalBlocksAdvanceBaseFee(t *testing.T) {
 	first := chain.GetByHeight(1)
 	if first == nil {
 		t.Fatal("first locally produced block missing")
+		return
 	}
 	wantSecondFee := nextBaseFee(first.Header.BaseFee, first.Size())
 
@@ -532,6 +534,7 @@ func TestConsecutiveLocalBlocksAdvanceBaseFee(t *testing.T) {
 	second := chain.GetByHeight(2)
 	if second == nil {
 		t.Fatal("second locally produced block missing")
+		return
 	}
 	if second.Header.BaseFee != wantSecondFee {
 		t.Fatalf("second block base fee = %d, want %d", second.Header.BaseFee, wantSecondFee)

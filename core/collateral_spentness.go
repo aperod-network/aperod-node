@@ -42,7 +42,8 @@ func CollateralMigrationKeyImages(tx Transaction) ([]crypto.KeyImage, error) {
 // AffectsValidatorRegistry reports whether a restart must replay the block
 // containing tx to rebuild validator state.
 func (tx *Transaction) AffectsValidatorRegistry() bool {
-	return tx.IsStake() || tx.IsStakeSlashSettlement()
+	return tx.IsStake() || tx.IsStakeSlashSettlement() || tx.IsStakeSlashSettlementV2() ||
+		tx.IsValidatorInactivitySettlement() || tx.IsFinalityParticipation()
 }
 
 // markCollateralKeyImage records image as spent and reports whether this call

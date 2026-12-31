@@ -44,6 +44,7 @@ func TestTLS_GenerateNodeTLSConfig(t *testing.T) {
 	}
 	if cfg == nil {
 		t.Fatal("TLSConfig is nil")
+		return
 	}
 	if fp == "" {
 		t.Fatal("fingerprint is empty")

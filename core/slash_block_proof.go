@@ -34,6 +34,7 @@ type SlashBlockContext struct {
 	InclusionHeight     uint64
 	Retention           SlashBlockRetention
 	InclusionParentHash crypto.Hash32
+	CheckpointHash      crypto.Hash32
 	// ValidateRetainedCollateral must authenticate corresponding, actually
 	// retained collateral at this exact inclusion parent. It must reject a
 	// different state version, released collateral or unavailable evidence.
@@ -45,6 +46,12 @@ type SlashBlockContext struct {
 	CanonicalHash              crypto.Hash32
 	Committee                  []crypto.ValidatorPubKey
 	AuthorityFork              *ValidatorAuthorityFork
+	// ValidateStateCheckpoint must authenticate the signed full-state root
+	// against the independently authenticated committee and prepare an isolated
+	// replay engine at the exact activation parent. ValidateCandidate must then
+	// use that same engine state while replaying the canonical path to the
+	// offense parent and validating each sibling branch without canonical writes.
+	ValidateStateCheckpoint func(checkpointHeight uint64, checkpointHash crypto.Hash32, activationHeight uint64) error
 	// ValidateCandidate must load the exact full block and fully validate it
 	// against the historical parent state, including proposer schedule, round,
 	// economics, witnesses and transactions, without mutating canonical state.
@@ -55,11 +62,12 @@ type SlashBlockContext struct {
 // VerifiedSlashBlockProof is owned authentication evidence for one inclusion
 // height. It is NOT a debit receipt, replay fence, or registry mutation.
 type VerifiedSlashBlockProof struct {
-	proof           SlashBlockProof
-	eventID         crypto.Hash32
-	inclusionHeight uint64
-	inclusionParent crypto.Hash32
-	genesis         crypto.Hash32
+	proof              SlashBlockProof
+	eventID            crypto.Hash32
+	inclusionHeight    uint64
+	inclusionParent    crypto.Hash32
+	genesis            crypto.Hash32
+	fullBodiesVerified bool
 }
 
 func copySlashHeader(header BlockHeader) BlockHeader {
@@ -83,6 +91,11 @@ func (v VerifiedSlashBlockProof) InclusionHeight() uint64 { return v.inclusionHe
 
 // InclusionParentHash returns the canonical parent hash at the inclusion height.
 func (v VerifiedSlashBlockProof) InclusionParentHash() crypto.Hash32 { return v.inclusionParent }
+
+// FullBodiesVerified reports whether both signed block bodies passed the
+// authenticated historical-state replay required before monetary settlement.
+// Header-only equivocation evidence never sets this authorization.
+func (v VerifiedSlashBlockProof) FullBodiesVerified() bool { return v.fullBodiesVerified }
 
 // SlashBlockEventID binds one slashable offense to its chain, height and
 // validator. The conflicting block pair is deliberately excluded so retries,
@@ -145,8 +158,8 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 	}
 	if c.ActivationHeight == 0 || first.Height < c.ActivationHeight ||
 		c.Retention != SlashBlockUntilCollateralReturn || c.ValidateRetainedCollateral == nil ||
-		c.InclusionParentHash == (crypto.Hash32{}) {
-		return fail("explicit activation and retention policy required")
+		c.InclusionParentHash == (crypto.Hash32{}) || c.ValidateStateCheckpoint == nil {
+		return fail("explicit activation, retained collateral, and authenticated replay checkpoint required")
 	}
 	if c.InclusionHeight <= first.Height {
 		return fail("offense must precede inclusion")
@@ -210,6 +223,12 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 	if c.ValidateCandidate == nil {
 		return fail("full validation of both candidate bodies required")
 	}
+	if c.ActivationHeight < 2 || c.CheckpointHash == (crypto.Hash32{}) {
+		return fail("activation must have a prior checkpoint height")
+	}
+	if err := c.ValidateStateCheckpoint(c.ActivationHeight-1, c.CheckpointHash, c.ActivationHeight); err != nil {
+		return VerifiedSlashBlockProof{}, fmt.Errorf("slash block proof: replay checkpoint validation failed: %w", err)
+	}
 	for _, header := range []BlockHeader{first, second} {
 		if err := c.ValidateCandidate(c.ParentHash, copySlashHeader(header)); err != nil {
 			return VerifiedSlashBlockProof{}, fmt.Errorf("slash block proof: candidate validation failed: %w", err)
@@ -223,5 +242,5 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 		return fail("could not derive offense identity")
 	}
 	return VerifiedSlashBlockProof{proof: p, eventID: eventID, inclusionHeight: c.InclusionHeight,
-		inclusionParent: c.InclusionParentHash, genesis: c.Genesis}, nil
+		inclusionParent: c.InclusionParentHash, genesis: c.Genesis, fullBodiesVerified: true}, nil
 }

@@ -59,7 +59,8 @@ const (
 	// 10 days × 86,400 s/day ÷ 6 s/block = 144,000 blocks.
 	UnbondingBlocks uint64 = 144_000
 
-	// SlashPercent is the percentage of stake slashed for double-signing.
+	// SlashPercent is retained for legacy config compatibility only. It does
+	// not define the planned V2 penalty schedule or activate Mainnet settlement.
 	SlashPercent = 10
 )
 
@@ -618,9 +619,21 @@ type ValidatorEntry struct {
 	Seeded bool `json:"seeded,omitempty"`
 	// StakeGeneration changes whenever collateral is deposited/top-upped.
 	// StakeAuthNonce changes only after a canonical v2 withdrawal.
-	StakeGeneration     uint64 `json:"stake_generation"`
-	StakeAuthNonce      uint64 `json:"stake_auth_nonce"`
-	StakeMigrationNonce uint64 `json:"stake_migration_nonce,omitempty"`
+	StakeGeneration            uint64 `json:"stake_generation"`
+	StakeAuthNonce             uint64 `json:"stake_auth_nonce"`
+	StakeMigrationNonce        uint64 `json:"stake_migration_nonce,omitempty"`
+	InactivityScore            uint64 `json:"inactivity_score,omitempty"`
+	InactivityScoreEpoch       uint64 `json:"inactivity_score_epoch,omitempty"`
+	InactivityPenaltyDueEpoch  uint64 `json:"inactivity_penalty_due_epoch,omitempty"`
+	LastInactivityPenaltyEpoch uint64 `json:"last_inactivity_penalty_epoch,omitempty"`
+	LastParticipationEpoch     uint64 `json:"last_participation_epoch,omitempty"`
+	HasParticipationRecord     bool   `json:"has_participation_record,omitempty"`
+	LastFinalizedHeight        uint64 `json:"last_finalized_height,omitempty"`
+	HasFinalizedHeight         bool   `json:"has_finalized_height,omitempty"`
+	// PenaltyCollateralUnlockHeight is the canonical height at which retained
+	// owner-recoverable collateral from a forced penalty exit becomes spendable.
+	// Zero means no penalty-exit hold is scheduled.
+	PenaltyCollateralUnlockHeight uint64 `json:"penalty_collateral_unlock_height,omitempty"`
 }
 
 // APRStake returns the stake in whole APRO (for display).
@@ -663,12 +676,72 @@ type ValidatorRegistry struct {
 	stakeCollateralMigrationActivation uint64
 	stakeSlashSettlementGenesis        crypto.Hash32
 	stakeSlashSettlementActivation     uint64
+	validatorPenaltyV2ActivationHeight uint64
+	stakeSlashSettlementV2Activation   uint64
+	validatorPenaltyV2Genesis          crypto.Hash32
 	slashProofVerifier                 func(proof SlashBlockProof, inclusionHeight uint64) (VerifiedSlashBlockProof, error)
 	slashedEvents                      map[crypto.Hash32]*SlashedEventRecord
 	insertedCollateralImages           []crypto.KeyImage // current block only
 	stakeKeyImageActivation            uint64
 	signatureFork                      atomic.Pointer[ValidatorAuthorityFork]
 	signatureAdmissionHeight           atomic.Uint64
+}
+
+// ConfigureValidatorPenaltyV2 enables canonical participation accounting at a
+// coordinated epoch boundary. Zero keeps the feature disabled.
+func (r *ValidatorRegistry) ConfigureValidatorPenaltyV2(activation uint64) error {
+	if r == nil {
+		return fmt.Errorf("validator penalty v2: registry required")
+	}
+	if activation != 0 && activation%EpochLength != 0 {
+		return fmt.Errorf("validator penalty v2: activation must be an epoch boundary")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.validatorPenaltyV2ActivationHeight != 0 && r.validatorPenaltyV2ActivationHeight != activation {
+		return fmt.Errorf("validator penalty v2: activation already configured")
+	}
+	r.validatorPenaltyV2ActivationHeight = activation
+	return nil
+}
+
+// ConfigureStakeSlashSettlementV2 gates monetary double-block penalties
+// independently from participation accounting. It remains disabled at zero.
+func (r *ValidatorRegistry) ConfigureStakeSlashSettlementV2(activation uint64) error {
+	if activation == 0 || activation%EpochLength != 0 {
+		return fmt.Errorf("stake slash settlement v2: activation must be a nonzero epoch boundary")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stakeCollateralMigrationActivation == 0 ||
+		activation < r.stakeCollateralMigrationActivation {
+		return fmt.Errorf("stake slash settlement v2: prior owner-authorized collateral migration required")
+	}
+	if r.stakeSlashSettlementV2Activation != 0 &&
+		r.stakeSlashSettlementV2Activation != activation {
+		return fmt.Errorf("stake slash settlement v2: conflicting activation height")
+	}
+	r.stakeSlashSettlementV2Activation = activation
+	return nil
+}
+
+// ConfigureValidatorPenaltyV2Genesis binds monetary V2 settlement to the
+// chain whose owner-authorized collateral migration is being tracked.
+func (r *ValidatorRegistry) ConfigureValidatorPenaltyV2Genesis(genesis crypto.Hash32) error {
+	if r == nil || genesis == (crypto.Hash32{}) {
+		return fmt.Errorf("validator penalty v2: registry and genesis required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stakeCollateralMigrationGenesis != genesis {
+		return fmt.Errorf("validator penalty v2: collateral migration genesis mismatch")
+	}
+	if r.validatorPenaltyV2Genesis != (crypto.Hash32{}) &&
+		r.validatorPenaltyV2Genesis != genesis {
+		return fmt.Errorf("validator penalty v2: conflicting genesis binding")
+	}
+	r.validatorPenaltyV2Genesis = genesis
+	return nil
 }
 
 // ConfigureStakeWithdrawalV2 binds the registry to the quorum-attested LPoD
@@ -1135,8 +1208,9 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 		if err != nil {
 			return fmt.Errorf("registry: %w", err)
 		}
-		if _, err := r.validateStakeDepositV4(height, keyImageActivation, action, pub, amount, sig,
-			burnTxHash, burnOutIdx, burnBlind, keyImage, proof, true); err != nil {
+		source, err := r.validateStakeDepositV4(height, keyImageActivation, action, pub, amount, sig,
+			burnTxHash, burnOutIdx, burnBlind, keyImage, proof, true)
+		if err != nil {
 			return fmt.Errorf("registry: %w", err)
 		}
 		if err := r.utxos.MarkStaked(burnTxHash, burnOutIdx); err != nil {
@@ -1144,10 +1218,14 @@ func (r *ValidatorRegistry) ProcessStakeTx(tx Transaction, height uint64) error 
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
+		lot, err := r.penaltyRecoverableLotLocked(StakeCollateralLot{
 			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
 			StakeKeyImage: keyImage,
-		})
+		}, pub, source.OneTimePub, proof)
+		if err != nil {
+			return fmt.Errorf("registry: %w", err)
+		}
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, lot)
 
 	default:
 		return fmt.Errorf("registry: invalid stake extra length %d", len(tx.Extra))
@@ -1353,18 +1431,23 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 		if err != nil {
 			return nil, err
 		}
-		if _, err := r.validateStakeDepositV4(height, r.stakeKeyImageActivation, action, pub, amount, sig,
-			burnTxHash, burnOutIdx, burnBlind, keyImage, proof, false); err != nil {
+		source, err := r.validateStakeDepositV4(height, r.stakeKeyImageActivation, action, pub, amount, sig,
+			burnTxHash, burnOutIdx, burnBlind, keyImage, proof, false)
+		if err != nil {
+			return nil, err
+		}
+		lot, err := r.penaltyRecoverableLotLocked(StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+			StakeKeyImage: keyImage,
+		}, pub, source.OneTimePub, proof)
+		if err != nil {
 			return nil, err
 		}
 		if err := r.utxos.MarkStaked(burnTxHash, burnOutIdx); err != nil {
 			return nil, fmt.Errorf("MarkStaked: %w", err)
 		}
 		key := pub.Hex()
-		if applyErr := r.applyDepositWithCollateralLocked(key, pub, amount, height, StakeCollateralLot{
-			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
-			StakeKeyImage: keyImage,
-		}); applyErr != nil {
+		if applyErr := r.applyDepositWithCollateralLocked(key, pub, amount, height, lot); applyErr != nil {
 			r.utxos.UnmarkStaked(burnTxHash, burnOutIdx)
 			return nil, applyErr
 		}
@@ -1389,17 +1472,30 @@ func (r *ValidatorRegistry) applyOneTxLocked(tx Transaction, height uint64) (*UT
 // chain.AddBlock call fails.  The caller MUST invoke rollback() if and only if
 // chain insertion fails; invoking it after a successful AddBlock corrupts state.
 func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64) (rollback func(), err error) {
+	if err := validateStakeSlashCorrelationBlockIsolation(txs); err != nil {
+		return func() {}, err
+	}
+	if err := validateValidatorInactivityBlockIsolation(txs); err != nil {
+		return func() {}, err
+	}
 	if r == nil {
+		for i, tx := range txs {
+			if tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement() {
+				return func() {}, fmt.Errorf("stake tx[%d]: validator penalty requires a registry", i)
+			}
+		}
 		return func() {}, nil
 	}
-	hasStake := false
+	hasStateTx := false
 	for _, tx := range txs {
-		if tx.IsStake() || tx.IsStakeSlashSettlement() {
-			hasStake = true
+		if tx.IsStake() || tx.IsStakeSlashSettlement() ||
+			tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement() ||
+			tx.IsFinalityParticipation() {
+			hasStateTx = true
 			break
 		}
 	}
-	if !hasStake {
+	if !hasStateTx && !r.hasMaturedPenaltyCollateral(height) {
 		return func() {}, nil
 	}
 
@@ -1421,6 +1517,21 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 	}
 
 	for _, tx := range txs {
+		if tx.IsFinalityParticipation() {
+			if txErr := r.applyFinalityParticipationLocked(tx, height); txErr != nil {
+				r.validators = snap
+				r.slashedEvents = snapSlashed
+				for _, sk := range stakedKeys {
+					r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
+				}
+				for _, u := range slashConsumed {
+					r.utxos.RestoreStakedFromSlash(u)
+				}
+				unburn(r.insertedCollateralImages)
+				return func() {}, txErr
+			}
+			continue
+		}
 		if tx.IsStakeSlashSettlement() {
 			consumed, txErr := r.applyStakeSlashSettlementLocked(tx, height, false)
 			if txErr != nil {
@@ -1436,6 +1547,42 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 				return func() {}, txErr
 			}
 			slashConsumed = append(slashConsumed, consumed...)
+			continue
+		}
+		if tx.IsStakeSlashSettlementV2() {
+			consumed, replacementKeys, txErr := r.applyStakeSlashSettlementV2Locked(tx, height, false)
+			if txErr != nil {
+				r.validators = snap
+				r.slashedEvents = snapSlashed
+				for _, sk := range stakedKeys {
+					r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
+				}
+				for _, u := range slashConsumed {
+					r.utxos.RestoreStakedFromSlash(u)
+				}
+				unburn(r.insertedCollateralImages)
+				return func() {}, txErr
+			}
+			slashConsumed = append(slashConsumed, consumed...)
+			stakedKeys = append(stakedKeys, replacementKeys...)
+			continue
+		}
+		if tx.IsValidatorInactivitySettlement() {
+			consumed, replacementKeys, txErr := r.applyValidatorInactivitySettlementLocked(tx, height)
+			if txErr != nil {
+				r.validators = snap
+				r.slashedEvents = snapSlashed
+				for _, sk := range stakedKeys {
+					r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
+				}
+				for _, u := range slashConsumed {
+					r.utxos.RestoreStakedFromSlash(u)
+				}
+				unburn(r.insertedCollateralImages)
+				return func() {}, txErr
+			}
+			slashConsumed = append(slashConsumed, consumed...)
+			stakedKeys = append(stakedKeys, replacementKeys...)
 			continue
 		}
 		if !tx.IsStake() {
@@ -1461,6 +1608,34 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 		}
 	}
 
+	if err := completeZeroOrRequireInactivitySettlement(
+		r.validators, r.slashedEvents, r.validatorPenaltyV2Genesis,
+	); err != nil {
+		r.validators = snap
+		r.slashedEvents = snapSlashed
+		for _, sk := range stakedKeys {
+			r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
+		}
+		for _, u := range slashConsumed {
+			r.utxos.RestoreStakedFromSlash(u)
+		}
+		unburn(r.insertedCollateralImages)
+		return func() {}, err
+	}
+	releasedPenaltyCollateral, releaseErr := r.releaseMaturedPenaltyCollateralLocked(height)
+	if releaseErr != nil {
+		r.validators = snap
+		r.slashedEvents = snapSlashed
+		for _, sk := range stakedKeys {
+			r.utxos.UnmarkStaked(sk.TxHash, sk.OutputIndex)
+		}
+		for _, u := range slashConsumed {
+			r.utxos.RestoreStakedFromSlash(u)
+		}
+		unburn(r.insertedCollateralImages)
+		return func() {}, releaseErr
+	}
+
 	// Return a rollback closure for use if chain.AddBlock fails.
 	// Captured snap and stakedKeys are final at this point.
 	snapFinal := snap
@@ -1468,6 +1643,7 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 	stakedFinal := stakedKeys
 	slashConsumedFinal := slashConsumed
 	imagesFinal := r.insertedCollateralImages
+	releasedPenaltyFinal := releasedPenaltyCollateral
 	r.insertedCollateralImages = nil
 	rollback = func() {
 		r.mu.Lock()
@@ -1480,6 +1656,9 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 		}
 		for _, u := range slashConsumedFinal {
 			r.utxos.RestoreStakedFromSlash(u)
+		}
+		for _, u := range releasedPenaltyFinal {
+			r.utxos.MarkStakedKnown(u.TxHash, u.OutputIndex, u)
 		}
 	}
 	return rollback, nil
@@ -1501,7 +1680,18 @@ func (r *ValidatorRegistry) ApplyBlockStakeTxs(txs []Transaction, height uint64)
 // The function returns an error before any state is mutated; the caller must
 // reject the block outright.
 func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint64) error {
+	if err := validateStakeSlashCorrelationBlockIsolation(txs); err != nil {
+		return err
+	}
+	if err := validateValidatorInactivityBlockIsolation(txs); err != nil {
+		return err
+	}
 	if r == nil {
+		for i, tx := range txs {
+			if tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement() {
+				return fmt.Errorf("stake tx[%d]: validator penalty requires a registry", i)
+			}
+		}
 		return nil
 	}
 
@@ -1512,6 +1702,9 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 	if effectiveMin == 0 {
 		effectiveMin = MinStakeNAPR
 	}
+	penaltyActivation := r.stakeSlashSettlementV2Activation
+	participationActivation := r.validatorPenaltyV2ActivationHeight
+	penaltyGenesis := r.validatorPenaltyV2Genesis
 	type shadowEntry struct {
 		stakeNAPR      uint64
 		status         ValidatorStatus
@@ -1523,7 +1716,9 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 		collateralLots []StakeCollateralLot
 	}
 	snapshot := make(map[string]shadowEntry, len(r.validators))
+	fullEntries := make(map[string]*ValidatorEntry, len(r.validators))
 	for k, v := range r.validators {
+		fullEntries[k] = cloneValidatorEntry(v)
 		snapshot[k] = shadowEntry{
 			stakeNAPR: v.StakeNAPR, status: v.Status, generation: v.StakeGeneration,
 			nonce: v.StakeAuthNonce, migrationNonce: v.StakeMigrationNonce,
@@ -1539,6 +1734,21 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 	keyImageActivation := r.stakeKeyImageActivation
 	utxos := r.utxos
 	r.mu.RUnlock()
+
+	blockDeposits := make(map[string]int)
+	checkPenaltyDeposit := func(i int, key string, held int, recoverable bool) error {
+		if !r.penaltyDepositRulesActive(height) {
+			return nil
+		}
+		if !recoverable {
+			return fmt.Errorf("stake tx[%d]: deposits after penalty activation require the v4 recoverable format", i)
+		}
+		if held+blockDeposits[key] >= MaxPenaltyCollateralLots {
+			return fmt.Errorf("stake tx[%d]: validator already holds %d collateral lots", i, MaxPenaltyCollateralLots)
+		}
+		blockDeposits[key]++
+		return nil
+	}
 
 	hasPendingSlash := func(pubHex string) bool {
 		for _, rec := range slashedShadow {
@@ -1569,6 +1779,31 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 	}
 
 	for i, tx := range txs {
+		if tx.IsFinalityParticipation() {
+			receipt, err := DecodeFinalityParticipationReceipt(tx.Extra)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: invalid finality participation receipt: %w", i, err)
+			}
+			if participationActivation == 0 || height < participationActivation {
+				return fmt.Errorf("stake tx[%d]: finality participation is not active", i)
+			}
+			if height == 0 || receipt.Height != height-1 {
+				return fmt.Errorf("stake tx[%d]: participation receipt is not bound to block parent height", i)
+			}
+			for _, validator := range receipt.Committee {
+				if _, known := snapshot[validator.Hex()]; !known {
+					return fmt.Errorf("stake tx[%d]: participation committee validator is absent from registry", i)
+				}
+			}
+			previewRegistry := &ValidatorRegistry{
+				validators:                         fullEntries,
+				validatorPenaltyV2ActivationHeight: participationActivation,
+			}
+			if err := previewRegistry.applyFinalityParticipationLocked(tx, height); err != nil {
+				return fmt.Errorf("stake tx[%d]: participation accounting failed: %w", i, err)
+			}
+			continue
+		}
 		if tx.IsStakeSlashSettlement() {
 			payload, err := decodeStakeSlashSettlementTransactionV1(tx)
 			if err != nil {
@@ -1591,7 +1826,7 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 			}
 			payload, _, err = r.validateStakeSlashSettlement(
 				tx, height, entry, existing,
-				slashSettlementGenesis, slashSettlementActivation,
+				slashSettlementGenesis, slashSettlementActivation, penaltyActivation,
 				utxos, slashVerifier, false,
 			)
 			if err != nil {
@@ -1600,7 +1835,7 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 			rec := existing
 			if rec == nil {
 				rec = &SlashedEventRecord{
-					EventID:         payload.EventID,
+					EventID: payload.EventID, Genesis: payload.Genesis,
 					ValidatorPub:    append(crypto.ValidatorPubKey(nil), payload.ValidatorPub...),
 					OffenseHeight:   payload.OffenseHeight,
 					InclusionHeight: height,
@@ -1633,6 +1868,170 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				se.status = ValidatorExited
 				snapshot[key] = se
 			}
+			continue
+		}
+		if tx.IsStakeSlashSettlementV2() {
+			payload, err := decodeStakeSlashSettlementTransactionV2(tx)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			key := payload.ValidatorPub.Hex()
+			se, known := snapshot[key]
+			if !known {
+				return fmt.Errorf("stake tx[%d]: validator not registered for V2 slash settlement", i)
+			}
+			existing := slashedShadow[payload.EventID]
+			if existing == nil && hasPendingSlash(key) {
+				return fmt.Errorf("stake tx[%d]: another slash settlement is already pending for validator", i)
+			}
+			payload, cuts, err := r.validateStakeSlashSettlementV2(
+				tx, height, fullEntries[key], existing,
+				penaltyGenesis, penaltyActivation, utxos, slashVerifier,
+			)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			if payload.Stage == StakeSlashPenaltyStageCorrelation {
+				sourceLots := existing.CorrelationSourceLots
+				if len(sourceLots) == 0 {
+					sourceLots = existing.ReplacementLots
+				}
+				replacements, _, err := slashSettlementV2ReplacementLots(
+					tx, height, payload, cuts, sourceLots,
+				)
+				if err != nil {
+					return fmt.Errorf("stake tx[%d]: %w", i, err)
+				}
+				rec := cloneSlashedEventRecord(existing)
+				if rec.CorrelationTotalBatches == 0 {
+					rec.CorrelationWindowStartHeight = payload.CorrelationWindowStartHeight
+					rec.CorrelationWindowEndHeight = payload.CorrelationWindowEndHeight
+					rec.TotalSlashedNAPR = payload.TotalSlashedNAPR
+					rec.TotalActiveNAPR = payload.TotalActiveNAPR
+					rec.CorrelationPenaltyNAPR = payload.CorrelationPenaltyNAPR
+					rec.CorrelationTotalBatches = payload.BatchCount
+					rec.CorrelationSourceLots = append([]StakeCollateralLot(nil), sourceLots...)
+				}
+				rec.CorrelationSettledBurnNAPR, err = checkedPenaltyAdd(
+					rec.CorrelationSettledBurnNAPR, payload.BatchBurnNAPR,
+				)
+				if err != nil || rec.CorrelationCompletedBatches == ^uint32(0) {
+					return fmt.Errorf("stake tx[%d]: correlation settlement progress overflow", i)
+				}
+				rec.CorrelationCompletedBatches++
+				rec.CorrelationSettledLots = append(rec.CorrelationSettledLots, payload.SourceLots...)
+				rec.CorrelationReplacementLots = append(rec.CorrelationReplacementLots, replacements...)
+				if rec.CorrelationCompletedBatches == rec.CorrelationTotalBatches {
+					if err := finalizeSlashCorrelationV2(fullEntries[key], rec); err != nil {
+						return fmt.Errorf("stake tx[%d]: %w", i, err)
+					}
+					se.stakeNAPR = fullEntries[key].StakeNAPR
+					se.collateralLots = append([]StakeCollateralLot(nil), fullEntries[key].CollateralLots...)
+					snapshot[key] = se
+				}
+				slashedShadow[payload.EventID] = rec
+				continue
+			}
+			originalLots := fullEntries[key].CollateralLots
+			if existing != nil {
+				originalLots = existing.OriginalLots
+			}
+			replacements, _, err := slashSettlementV2ReplacementLots(
+				tx, height, payload, cuts, originalLots,
+			)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			rec := existing
+			if rec == nil {
+				proofHash, hashErr := slashSettlementV2ProofHash(payload.SlashProof)
+				if hashErr != nil {
+					return fmt.Errorf("stake tx[%d]: %w", i, hashErr)
+				}
+				rec = &SlashedEventRecord{
+					EventID:       payload.EventID,
+					Genesis:       payload.Genesis,
+					ValidatorPub:  append(crypto.ValidatorPubKey(nil), payload.ValidatorPub...),
+					OffenseHeight: payload.OffenseHeight, InclusionHeight: height,
+					ExposureNAPR: payload.ExposureNAPR, TotalBurnNAPR: payload.TotalBurnNAPR,
+					TotalBatches: payload.BatchCount,
+					OriginalLots: append([]StakeCollateralLot(nil), fullEntries[key].CollateralLots...),
+					ProofHash:    proofHash,
+					SlashProof: SlashBlockProof{
+						First:  copySlashHeader(payload.SlashProof.First),
+						Second: copySlashHeader(payload.SlashProof.Second),
+					},
+				}
+			}
+			rec.SettledBurnNAPR, err = checkedPenaltyAdd(rec.SettledBurnNAPR, payload.BatchBurnNAPR)
+			if err != nil || rec.CompletedBatches == ^uint32(0) {
+				return fmt.Errorf("stake tx[%d]: slash settlement progress overflow", i)
+			}
+			rec.CompletedBatches++
+			rec.SettledLots = append(rec.SettledLots, payload.SourceLots...)
+			rec.ReplacementLots = append(rec.ReplacementLots, replacements...)
+			if rec.CompletedBatches == rec.TotalBatches {
+				if err := finalizeSlashSettlementV2(fullEntries[key], rec, height); err != nil {
+					return fmt.Errorf("stake tx[%d]: %w", i, err)
+				}
+				se.stakeNAPR = fullEntries[key].StakeNAPR
+				se.status = fullEntries[key].Status
+				se.collateralLots = append([]StakeCollateralLot(nil), fullEntries[key].CollateralLots...)
+				snapshot[key] = se
+			}
+			slashedShadow[payload.EventID] = rec
+			continue
+		}
+		if tx.IsValidatorInactivitySettlement() {
+			payload, err := decodeValidatorInactivitySettlementTransaction(tx)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			key := payload.ValidatorPub.Hex()
+			entry := fullEntries[key]
+			existing := slashedShadow[payload.EventID]
+			if existing == nil && hasPendingSlash(key) {
+				return fmt.Errorf("stake tx[%d]: another penalty settlement is already pending", i)
+			}
+			payload, cuts, originalLots, err := r.validateValidatorInactivitySettlement(
+				tx, height, entry, existing, utxos,
+			)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			replacements, _, err := inactivityReplacementLots(tx, height, payload, cuts)
+			if err != nil {
+				return fmt.Errorf("stake tx[%d]: %w", i, err)
+			}
+			record := cloneSlashedEventRecord(existing)
+			if record == nil {
+				record = &SlashedEventRecord{
+					EventID: payload.EventID, Genesis: payload.Genesis,
+					ValidatorPub:  append(crypto.ValidatorPubKey(nil), payload.ValidatorPub...),
+					OffenseHeight: payload.EpochEndHeight, InclusionHeight: height,
+					ExposureNAPR: payload.ExposureNAPR, TotalBurnNAPR: payload.PenaltyNAPR,
+					TotalBatches: payload.BatchCount, InactivityPenalty: true,
+					InactivityEpoch: payload.EpochEndHeight, InactivityScore: payload.Score,
+					OriginalLots: append([]StakeCollateralLot(nil), originalLots...),
+				}
+			}
+			record.SettledBurnNAPR, err = checkedPenaltyAdd(record.SettledBurnNAPR, payload.BatchBurnNAPR)
+			if err != nil || record.CompletedBatches == ^uint32(0) {
+				return fmt.Errorf("stake tx[%d]: inactivity settlement progress overflow", i)
+			}
+			record.CompletedBatches++
+			record.SettledLots = append(record.SettledLots, payload.SourceLots...)
+			record.ReplacementLots = append(record.ReplacementLots, replacements...)
+			if record.CompletedBatches == record.TotalBatches {
+				if err := finalizeValidatorInactivitySettlement(entry, record); err != nil {
+					return fmt.Errorf("stake tx[%d]: %w", i, err)
+				}
+				se := snapshot[key]
+				se.stakeNAPR = entry.StakeNAPR
+				se.collateralLots = append([]StakeCollateralLot(nil), entry.CollateralLots...)
+				snapshot[key] = se
+			}
+			slashedShadow[payload.EventID] = record
 			continue
 		}
 		if !tx.IsStake() {
@@ -1878,6 +2277,9 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				return fmt.Errorf("stake tx[%d]: deposit blocked while slash settlement is pending", i)
 			}
 			se, existing := snapshot[key]
+			if err := checkPenaltyDeposit(i, key, len(se.collateralLots), false); err != nil {
+				return err
+			}
 			if existing {
 				switch se.status {
 				case ValidatorUnbonding, ValidatorExited:
@@ -1960,6 +2362,9 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				return fmt.Errorf("stake tx[%d]: deposit blocked while slash settlement is pending", i)
 			}
 			se, existing := snapshot[key]
+			if err := checkPenaltyDeposit(i, key, len(se.collateralLots), false); err != nil {
+				return err
+			}
 			if existing {
 				switch se.status {
 				case ValidatorUnbonding, ValidatorExited:
@@ -2021,6 +2426,9 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 				return fmt.Errorf("stake tx[%d]: deposit blocked while slash settlement is pending", i)
 			}
 			se, existing := snapshot[key]
+			if err := checkPenaltyDeposit(i, key, len(se.collateralLots), true); err != nil {
+				return err
+			}
 			if existing {
 				switch se.status {
 				case ValidatorUnbonding, ValidatorExited:
@@ -2045,6 +2453,82 @@ func (r *ValidatorRegistry) ValidateBlockStakeTxs(txs []Transaction, height uint
 		default:
 			return fmt.Errorf("stake tx[%d]: invalid extra length %d", i, len(tx.Extra))
 		}
+	}
+	if err := completeZeroOrRequireInactivitySettlement(
+		fullEntries, slashedShadow, penaltyGenesis,
+	); err != nil {
+		return fmt.Errorf("inactivity settlement completeness: %w", err)
+	}
+	return nil
+}
+
+func (r *ValidatorRegistry) applyFinalityParticipationLocked(tx Transaction, height uint64) error {
+	if r.validatorPenaltyV2ActivationHeight == 0 || height < r.validatorPenaltyV2ActivationHeight {
+		return fmt.Errorf("finality participation is not active")
+	}
+	receipt, err := DecodeFinalityParticipationReceipt(tx.Extra)
+	if err != nil {
+		return err
+	}
+	if height == 0 || receipt.Height != height-1 {
+		return fmt.Errorf("participation receipt is not bound to block parent height")
+	}
+	epoch := receipt.Height / EpochLength
+	for _, vote := range receipt.Votes {
+		entry := r.validators[vote.Validator.Hex()]
+		if entry == nil {
+			return fmt.Errorf("participation vote validator is absent from registry")
+		}
+		entry.LastParticipationEpoch = epoch
+		entry.HasParticipationRecord = true
+	}
+	if receipt.Finalized {
+		for _, validator := range receipt.Committee {
+			entry := r.validators[validator.Hex()]
+			if entry == nil {
+				return fmt.Errorf("finality committee validator is absent from registry")
+			}
+			if !entry.HasFinalizedHeight || receipt.Height > entry.LastFinalizedHeight {
+				entry.LastFinalizedHeight = receipt.Height
+				entry.HasFinalizedHeight = true
+			}
+		}
+	}
+	// The first receipt at the activation block describes the previous,
+	// pre-activation epoch. Do not score it as a full observed epoch.
+	if receipt.Height < r.validatorPenaltyV2ActivationHeight {
+		return nil
+	}
+	if receipt.Height%EpochLength != EpochLength-1 {
+		return nil
+	}
+	for _, validator := range receipt.Committee {
+		entry := r.validators[validator.Hex()]
+		if entry == nil {
+			return fmt.Errorf("participation committee validator is absent from registry")
+		}
+		participated := entry.HasParticipationRecord && entry.LastParticipationEpoch == epoch
+		entry.InactivityScoreEpoch = epoch
+		if participated {
+			entry.InactivityScore = UpdateValidatorInactivityScore(entry.InactivityScore, true)
+			entry.InactivityPenaltyDueEpoch = 0
+		} else {
+			lastFinalized := r.validatorPenaltyV2ActivationHeight
+			if entry.HasFinalizedHeight {
+				lastFinalized = entry.LastFinalizedHeight
+			}
+			// A missed epoch does not raise inactivity while the chain is still
+			// within the configured four-epoch finality grace period. Use a
+			// subtraction after ordering the heights so this cannot overflow.
+			if receipt.Height >= lastFinalized &&
+				receipt.Height-lastFinalized > ValidatorInactivityLeakDelayEpochs*EpochLength {
+				entry.InactivityScore = UpdateValidatorInactivityScore(entry.InactivityScore, false)
+				entry.InactivityPenaltyDueEpoch = epoch
+			} else {
+				entry.InactivityPenaltyDueEpoch = 0
+			}
+		}
+		entry.HasParticipationRecord = false
 	}
 	return nil
 }
@@ -2223,15 +2707,44 @@ func (r *ValidatorRegistry) ValidateStakeTx(tx Transaction) error {
 // or API traffic are accepted, so the registry and staked-UTXO set are complete
 // before the first incoming stake tx or ring tx arrives.
 func (r *ValidatorRegistry) ReplayBlockStakeTxs(txs []Transaction, height uint64) error {
+	if err := validateStakeSlashCorrelationBlockIsolation(txs); err != nil {
+		return err
+	}
+	if err := validateValidatorInactivityBlockIsolation(txs); err != nil {
+		return err
+	}
 	if r == nil {
+		for i, tx := range txs {
+			if tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement() {
+				return fmt.Errorf("replay stake tx[%d]: validator penalty requires a registry", i)
+			}
+		}
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, tx := range txs {
+		if tx.IsFinalityParticipation() {
+			if err := r.applyFinalityParticipationLocked(tx, height); err != nil {
+				return fmt.Errorf("replay finality participation at height %d: %w", height, err)
+			}
+			continue
+		}
 		if tx.IsStakeSlashSettlement() {
 			if _, err := r.applyStakeSlashSettlementLocked(tx, height, true); err != nil {
 				return err
+			}
+			continue
+		}
+		if tx.IsStakeSlashSettlementV2() {
+			if _, _, err := r.applyStakeSlashSettlementV2Locked(tx, height, true); err != nil {
+				return err
+			}
+			continue
+		}
+		if tx.IsValidatorInactivitySettlement() {
+			if _, _, err := r.applyValidatorInactivitySettlementLocked(tx, height); err != nil {
+				return fmt.Errorf("replay inactivity settlement at height %d: %w", height, err)
 			}
 			continue
 		}
@@ -2241,6 +2754,14 @@ func (r *ValidatorRegistry) ReplayBlockStakeTxs(txs []Transaction, height uint64
 		if err := r.replayOneTxLocked(tx, height); err != nil {
 			return err
 		}
+	}
+	if err := completeZeroOrRequireInactivitySettlement(
+		r.validators, r.slashedEvents, r.validatorPenaltyV2Genesis,
+	); err != nil {
+		return fmt.Errorf("replay inactivity settlement completeness at height %d: %w", height, err)
+	}
+	if _, err := r.releaseMaturedPenaltyCollateralLocked(height); err != nil {
+		return fmt.Errorf("replay penalty collateral release at height %d: %w", height, err)
 	}
 	return nil
 }
@@ -2381,13 +2902,17 @@ func (r *ValidatorRegistry) replayOneTxLocked(tx Transaction, height uint64) err
 		if err != nil {
 			return fmt.Errorf("replay: %w", err)
 		}
+		lot, err := r.penaltyRecoverableLotLocked(StakeCollateralLot{
+			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
+			StakeKeyImage: keyImage,
+		}, pub, burnUTXO.OneTimePub, proof)
+		if err != nil {
+			return fmt.Errorf("replay: %w", err)
+		}
 		if r.utxos != nil {
 			r.utxos.MarkStakedKnown(burnTxHash, burnOutIdx, burnUTXO)
 		}
-		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, StakeCollateralLot{
-			TxHash: burnTxHash, OutputIndex: burnOutIdx, Amount: amount, Blind: burnBlind, DepositHeight: height,
-			StakeKeyImage: keyImage,
-		})
+		return r.applyDepositWithCollateralLocked(pub.Hex(), pub, amount, height, lot)
 
 	default:
 		return fmt.Errorf("replay: invalid stake extra length %d at height %d", len(tx.Extra), height)
@@ -2431,6 +2956,14 @@ func (r *ValidatorRegistry) applyDepositWithCollateralLocked(
 	}
 	existing, existed := r.validators[key]
 	wasSeeded := existed && existing.Seeded
+	if r.penaltyDepositRulesActive(height) {
+		if lot.MigrationVersion != 2 {
+			return fmt.Errorf("registry: deposits after penalty activation require the v4 recoverable format")
+		}
+		if existed && len(existing.CollateralLots) >= MaxPenaltyCollateralLots {
+			return fmt.Errorf("registry: validator already holds %d collateral lots", MaxPenaltyCollateralLots)
+		}
+	}
 	for _, entry := range r.validators {
 		for _, prior := range entry.CollateralLots {
 			if prior.TxHash == lot.TxHash && prior.OutputIndex == lot.OutputIndex {

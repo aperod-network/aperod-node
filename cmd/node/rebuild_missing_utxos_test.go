@@ -150,6 +150,7 @@ func TestRebuildMissingUTXOs_RestoresDeletedEntry(t *testing.T) {
 	}
 	if after == nil {
 		t.Fatal("GetUTXO returned nil after rebuildMissingUTXOs — repair did not restore the entry")
+		return
 	}
 	if after.TxHash != txHash {
 		t.Errorf("restored UTXO TxHash mismatch: got %x, want %x", after.TxHash[:4], txHash[:4])
@@ -225,6 +226,7 @@ func TestRebuildMissingUTXOs_RestoresTxHashIndex(t *testing.T) {
 	}
 	if afterIdx == nil {
 		t.Fatal("LookupTxIdx returned nil after rebuildMissingUTXOs — t/ index was not restored")
+		return
 	}
 	if afterIdx.Height != 1 {
 		t.Errorf("restored TxIdx.Height: got %d, want 1", afterIdx.Height)
@@ -525,6 +527,7 @@ func TestRebuildMissingUTXOs_BothPrefixesLostAndGetTransactionSucceeds(t *testin
 	}
 	if afterUTXO == nil {
 		t.Fatal("GetUTXO returned nil after repair — u/ entry not restored")
+		return
 	}
 	if afterUTXO.TxHash != txHash {
 		t.Errorf("restored UTXO TxHash: got %x…, want %x…", afterUTXO.TxHash[:4], txHash[:4])
@@ -546,6 +549,7 @@ func TestRebuildMissingUTXOs_BothPrefixesLostAndGetTransactionSucceeds(t *testin
 	}
 	if afterIdx == nil {
 		t.Fatal("LookupTxIdx returned nil after repair — t/ index not restored")
+		return
 	}
 	if afterIdx.Height != 1 {
 		t.Errorf("restored TxIdx.Height: got %d, want 1", afterIdx.Height)

@@ -26,6 +26,20 @@ const (
 	stakeSlashSettlementLotSizeV1    = 32 + 4
 )
 
+func settlementBatchCount(cutCount int) (uint32, error) {
+	if cutCount < 0 {
+		return 0, fmt.Errorf("settlement batch count: negative cut count")
+	}
+	batches := cutCount / MaxSlashSettlementBatchLots
+	if cutCount%MaxSlashSettlementBatchLots != 0 {
+		batches++
+	}
+	if uint64(batches) > uint64(^uint32(0)) { // #nosec G115 -- cutCount is nonnegative and division preserves that bound.
+		return 0, fmt.Errorf("settlement batch count exceeds the wire range")
+	}
+	return uint32(batches), nil // #nosec G115 -- batches was checked against MaxUint32 immediately above.
+}
+
 // StakeSlashSettlementPayloadV1 is the canonical wire payload for one batch of
 // a 10% collateral slash settlement transaction.
 type StakeSlashSettlementPayloadV1 struct {
@@ -46,17 +60,38 @@ type StakeSlashSettlementPayloadV1 struct {
 // SlashedEventRecord is the durable, snapshot-persisted replay fence and
 // multi-batch progress record for one authenticated slash offense.
 type SlashedEventRecord struct {
-	EventID          crypto.Hash32          `json:"event_id"`
-	ValidatorPub     crypto.ValidatorPubKey `json:"validator_pub"`
-	OffenseHeight    uint64                 `json:"offense_height"`
-	InclusionHeight  uint64                 `json:"inclusion_height"`
-	ExposureNAPR     uint64                 `json:"exposure_napr"`
-	TotalBurnNAPR    uint64                 `json:"total_burn_napr"`
-	SettledBurnNAPR  uint64                 `json:"settled_burn_napr"`
-	TotalBatches     uint32                 `json:"total_batches"`
-	CompletedBatches uint32                 `json:"completed_batches"`
-	Completed        bool                   `json:"completed"`
-	SettledLots      []UTXOKey              `json:"settled_lots,omitempty"`
+	EventID                      crypto.Hash32          `json:"event_id"`
+	Genesis                      crypto.Hash32          `json:"genesis,omitempty"`
+	ValidatorPub                 crypto.ValidatorPubKey `json:"validator_pub"`
+	OffenseHeight                uint64                 `json:"offense_height"`
+	InclusionHeight              uint64                 `json:"inclusion_height"`
+	ExposureNAPR                 uint64                 `json:"exposure_napr"`
+	TotalBurnNAPR                uint64                 `json:"total_burn_napr"`
+	SettledBurnNAPR              uint64                 `json:"settled_burn_napr"`
+	TotalBatches                 uint32                 `json:"total_batches"`
+	CompletedBatches             uint32                 `json:"completed_batches"`
+	Completed                    bool                   `json:"completed"`
+	InactivityPenalty            bool                   `json:"inactivity_penalty,omitempty"`
+	InactivityEpoch              uint64                 `json:"inactivity_epoch,omitempty"`
+	InactivityScore              uint64                 `json:"inactivity_score,omitempty"`
+	SettledLots                  []UTXOKey              `json:"settled_lots,omitempty"`
+	BaseSettlementComplete       bool                   `json:"base_settlement_complete,omitempty"`
+	OriginalLots                 []StakeCollateralLot   `json:"original_lots,omitempty"`
+	ReplacementLots              []StakeCollateralLot   `json:"replacement_lots,omitempty"`
+	ProofHash                    crypto.Hash32          `json:"proof_hash,omitempty"`
+	SlashProof                   SlashBlockProof        `json:"slash_proof,omitempty"`
+	CorrelationWindowStartHeight uint64                 `json:"correlation_window_start_height,omitempty"`
+	CorrelationWindowEndHeight   uint64                 `json:"correlation_window_end_height,omitempty"`
+	TotalSlashedNAPR             uint64                 `json:"total_slashed_napr,omitempty"`
+	TotalActiveNAPR              uint64                 `json:"total_active_napr,omitempty"`
+	CorrelationPenaltyNAPR       uint64                 `json:"correlation_penalty_napr,omitempty"`
+	CorrelationSettledBurnNAPR   uint64                 `json:"correlation_settled_burn_napr,omitempty"`
+	CorrelationTotalBatches      uint32                 `json:"correlation_total_batches,omitempty"`
+	CorrelationCompletedBatches  uint32                 `json:"correlation_completed_batches,omitempty"`
+	CorrelationSettledLots       []UTXOKey              `json:"correlation_settled_lots,omitempty"`
+	CorrelationSourceLots        []StakeCollateralLot   `json:"correlation_source_lots,omitempty"`
+	CorrelationReplacementLots   []StakeCollateralLot   `json:"correlation_replacement_lots,omitempty"`
+	CorrelationComplete          bool                   `json:"correlation_complete,omitempty"`
 }
 
 func cloneSlashedEventRecord(rec *SlashedEventRecord) *SlashedEventRecord {
@@ -69,6 +104,25 @@ func cloneSlashedEventRecord(rec *SlashedEventRecord) *SlashedEventRecord {
 	}
 	if rec.SettledLots != nil {
 		cp.SettledLots = append([]UTXOKey(nil), rec.SettledLots...)
+	}
+	if rec.OriginalLots != nil {
+		cp.OriginalLots = append([]StakeCollateralLot(nil), rec.OriginalLots...)
+	}
+	if rec.ReplacementLots != nil {
+		cp.ReplacementLots = append([]StakeCollateralLot(nil), rec.ReplacementLots...)
+	}
+	cp.SlashProof = SlashBlockProof{
+		First:  copySlashHeader(rec.SlashProof.First),
+		Second: copySlashHeader(rec.SlashProof.Second),
+	}
+	if rec.CorrelationSettledLots != nil {
+		cp.CorrelationSettledLots = append([]UTXOKey(nil), rec.CorrelationSettledLots...)
+	}
+	if rec.CorrelationSourceLots != nil {
+		cp.CorrelationSourceLots = append([]StakeCollateralLot(nil), rec.CorrelationSourceLots...)
+	}
+	if rec.CorrelationReplacementLots != nil {
+		cp.CorrelationReplacementLots = append([]StakeCollateralLot(nil), rec.CorrelationReplacementLots...)
 	}
 	return &cp
 }
@@ -588,6 +642,7 @@ func (r *ValidatorRegistry) validateStakeSlashSettlement(
 	existing *SlashedEventRecord,
 	genesis crypto.Hash32,
 	activation uint64,
+	v2Activation uint64,
 	utxos *UTXOSet,
 	verifier func(proof SlashBlockProof, inclusionHeight uint64) (VerifiedSlashBlockProof, error),
 	isReplay bool,
@@ -595,6 +650,9 @@ func (r *ValidatorRegistry) validateStakeSlashSettlement(
 	payload, err := decodeStakeSlashSettlementTransactionV1(tx)
 	if err != nil {
 		return StakeSlashSettlementPayloadV1{}, nil, err
+	}
+	if v2Activation != 0 && height >= v2Activation {
+		return StakeSlashSettlementPayloadV1{}, nil, fmt.Errorf("stake slash settlement v1: superseded by v2 at height %d", v2Activation)
 	}
 	if activation == 0 || height < activation || payload.Genesis != genesis {
 		return StakeSlashSettlementPayloadV1{}, nil, fmt.Errorf("stake slash settlement v1: not configured, pre-activation, or cross-chain")
@@ -627,6 +685,10 @@ func (r *ValidatorRegistry) validateStakeSlashSettlement(
 		verified, err := verifier(payload.SlashProof, height)
 		if err != nil {
 			return StakeSlashSettlementPayloadV1{}, nil, fmt.Errorf("stake slash settlement v1: slash proof rejected: %w", err)
+		}
+		if !verified.FullBodiesVerified() {
+			return StakeSlashSettlementPayloadV1{}, nil,
+				fmt.Errorf("stake slash settlement v1: full candidate bodies were not authenticated by historical replay")
 		}
 		if verified.EventID() != payload.EventID {
 			return StakeSlashSettlementPayloadV1{}, nil, fmt.Errorf("stake slash settlement v1: verified event ID mismatch")
@@ -694,6 +756,7 @@ func (r *ValidatorRegistry) applyStakeSlashSettlementLocked(
 	payload, batchCuts, err := r.validateStakeSlashSettlement(
 		tx, height, entry, existing,
 		r.stakeSlashSettlementGenesis, r.stakeSlashSettlementActivation,
+		r.stakeSlashSettlementV2Activation,
 		r.utxos, r.slashProofVerifier, isReplay,
 	)
 	if err != nil {

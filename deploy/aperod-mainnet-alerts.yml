@@ -138,8 +138,8 @@ groups:
           severity: warning
           service: host
         annotations:
-          summary: "Заканчивается место на диске OVH"
-          description: "Свободно менее 15% на корневом разделе; проверьте рост единственного дерева Mainnet."
+          summary: "Заканчивается место на диске валидатора"
+          description: "Свободно менее 15% на корневом разделе; проверьте данные, журналы и сохранённые копии. Не удаляйте копии без проверки архива."
 
       - alert: AperodRootDiskCritical
         expr: (node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay|squashfs"}) < 0.08
@@ -148,8 +148,8 @@ groups:
           severity: critical
           service: host
         annotations:
-          summary: "Критически мало места на диске OVH"
-          description: "Свободно менее 8% на корневом разделе."
+          summary: "Критически мало места на диске валидатора"
+          description: "Свободно менее 8% на корневом разделе; срочно проверьте данные и сохранённые копии, не удаляя их без проверки архива."
 
       - alert: AperodMemoryPressure
         expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.10

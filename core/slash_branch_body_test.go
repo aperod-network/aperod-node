@@ -176,3 +176,51 @@ func TestSlashBranchBodyRejectsNoncanonicalJSON(t *testing.T) {
 		t.Fatal("noncanonical JSON block body was accepted")
 	}
 }
+
+func TestAssembleSlashBlockProofBodiesBindsBothSignedCandidates(t *testing.T) {
+	_, proof, context := slashBlockFixture(t)
+	eventID, err := SlashBlockEventID(
+		context.Genesis, proof.First.Height, proof.First.ValidatorPub,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstChunks, err := SplitSlashBranchBody(eventID, Block{Header: copySlashHeader(proof.First)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondChunks, err := SplitSlashBranchBody(eventID, Block{Header: copySlashHeader(proof.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := append(firstChunks, secondChunks...)
+	first, second, err := AssembleSlashBlockProofBodies(context.Genesis, proof, chunks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slashHeaderEqual(first.Header, proof.First) ||
+		!slashHeaderEqual(second.Header, proof.Second) {
+		t.Fatal("assembled candidates differ from the signed proof headers")
+	}
+	if _, _, err := AssembleSlashBlockProofBodies(context.Genesis, proof, chunks[:len(chunks)-1]); err == nil {
+		t.Fatal("proof with one missing candidate body was accepted")
+	}
+	foreign := append([]SlashBranchBodyChunk(nil), chunks...)
+	foreign[0].EvidenceID = crypto.HashStr("foreign slash evidence")
+	if _, _, err := AssembleSlashBlockProofBodies(context.Genesis, proof, foreign); err == nil {
+		t.Fatal("candidate body chunk bound to another event was accepted")
+	}
+}
+
+func TestSlashEvidenceChunkTransactionRequiresCanonicalBodyChunk(t *testing.T) {
+	tx := Transaction{
+		Version: TxVersionSlashEvidenceChunk,
+		Inputs:  []RingInput{{}},
+		Outputs: []Output{{}},
+		Fee:     1,
+		Extra:   []byte("not-a-chunk"),
+	}
+	if err := tx.Validate(); err == nil {
+		t.Fatal("slash evidence transaction accepted malformed branch-body chunk")
+	}
+}

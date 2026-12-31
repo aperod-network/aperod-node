@@ -222,8 +222,12 @@ func (m *Mempool) Add(tx Transaction) error {
 		// must never advertise the transaction as includable.
 		return fmt.Errorf("mempool: slash evidence chunks are not consensus-enabled")
 	}
-	if tx.IsStakeSlashSettlement() {
+	if tx.IsStakeSlashSettlement() || tx.IsStakeSlashSettlementV2() ||
+		tx.IsValidatorInactivitySettlement() {
 		return fmt.Errorf("mempool: stake slash settlement is consensus-authorized only")
+	}
+	if tx.IsFinalityParticipation() {
+		return fmt.Errorf("mempool: finality participation is consensus-synthesized only")
 	}
 	// Security: coinbase (zero-input) transactions are synthesized exclusively
 	// by the consensus engine inside produceBlock.  Accepting one from an

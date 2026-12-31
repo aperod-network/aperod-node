@@ -227,13 +227,15 @@ func makeSlashSettlementFixture(t *testing.T, lotAmounts []uint64) (
 			InclusionHeight:     inclusionHeight,
 			Retention:           SlashBlockUntilCollateralReturn,
 			InclusionParentHash: first.Hash(),
+			CheckpointHash:      crypto.HashStr("settlement-test-checkpoint"),
 			ValidateRetainedCollateral: func(parentHash crypto.Hash32, parentHeight uint64, validator crypto.ValidatorPubKey, offenseHeight uint64) error {
 				return nil
 			},
-			Parent:        parentHeader,
-			ParentHash:    parentHeader.Hash(),
-			CanonicalHash: first.Hash(),
-			Committee:     []crypto.ValidatorPubKey{valPub},
+			ValidateStateCheckpoint: func(uint64, crypto.Hash32, uint64) error { return nil },
+			Parent:                  parentHeader,
+			ParentHash:              parentHeader.Hash(),
+			CanonicalHash:           first.Hash(),
+			Committee:               []crypto.ValidatorPubKey{valPub},
 			ValidateCandidate: func(parentHash crypto.Hash32, header BlockHeader) error {
 				return nil
 			},
@@ -455,6 +457,35 @@ func TestStakeSlashSettlementSingleAndMultiBatchExactBurnRollbackAndReopen(t *te
 	}
 }
 
+func TestStakeSlashSettlementV2SupersedesLegacyV1(t *testing.T) {
+	_, _, _, _, _, _, proof, registry, utxos := makeSlashSettlementFixture(t, []uint64{MinStakeNAPR})
+	entry, ok := registry.GetEntry(proof.First.ValidatorPub)
+	if !ok {
+		t.Fatal("validator missing")
+	}
+	txs, err := BuildStakeSlashSettlementTxsV1(
+		crypto.HashStr("slash-settlement-genesis-v1"), proof, &entry, utxos,
+	)
+	if err != nil {
+		t.Fatalf("BuildStakeSlashSettlementTxsV1: %v", err)
+	}
+	if err := registry.ConfigureStakeSlashSettlementV2(100); err != nil {
+		t.Fatalf("configure V2 activation: %v", err)
+	}
+	if err := registry.ValidateBlockStakeTxs(txs[:1], 13); err != nil {
+		t.Fatalf("legacy settlement should remain valid before V2 activation: %v", err)
+	}
+	if err := registry.ValidateBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("legacy V1 settlement was accepted at the V2 activation height")
+	}
+	if _, err := registry.ApplyBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("ApplyBlockStakeTxs accepted a superseded V1 settlement")
+	}
+	if err := registry.ReplayBlockStakeTxs(txs[:1], 100); err == nil {
+		t.Fatal("ReplayBlockStakeTxs accepted a superseded V1 settlement")
+	}
+}
+
 func TestStakeSlashSettlementRejectsTamperedOutputAndInvalidProof(t *testing.T) {
 	genesis, _, valPub, _, _, _, proof, registry, utxos := makeSlashSettlementFixture(t, []uint64{MinStakeNAPR})
 	entry, _ := registry.GetEntry(valPub)
@@ -485,5 +516,28 @@ func TestStakeSlashSettlementRejectsTamperedOutputAndInvalidProof(t *testing.T) 
 	badProofTx.Extra = badExtra
 	if err := registry.ValidateBlockStakeTxs([]Transaction{badProofTx}, 13); err == nil {
 		t.Fatal("invalid block signature in slash proof was accepted")
+	}
+}
+
+func TestSettlementBatchCountUsesCeilingAndRejectsNegativeInput(t *testing.T) {
+	tests := []struct {
+		cuts int
+		want uint32
+	}{
+		{cuts: 0, want: 0},
+		{cuts: 1, want: 1},
+		{cuts: MaxSlashSettlementBatchLots, want: 1},
+		{cuts: MaxSlashSettlementBatchLots + 1, want: 2},
+		{cuts: MaxSlashSettlementBatchLots * 4, want: 4},
+	}
+	for _, test := range tests {
+		got, err := settlementBatchCount(test.cuts)
+		if err != nil || got != test.want {
+			t.Fatalf("settlementBatchCount(%d) = %d, %v; want %d, nil",
+				test.cuts, got, err, test.want)
+		}
+	}
+	if _, err := settlementBatchCount(-1); err == nil {
+		t.Fatal("negative cut count was accepted")
 	}
 }

@@ -44,6 +44,7 @@ func TestDB_PutBlock_GetBlock(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("GetBlock returned nil")
+		return
 	}
 	if got.Height != 5 || got.TxCount != 2 {
 		t.Errorf("GetBlock: height=%d txCount=%d, want 5,2", got.Height, got.TxCount)
@@ -127,6 +128,7 @@ func TestDB_UTXO_PutGetDelete(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("GetUTXO returned nil")
+		return
 	}
 	if got.BlockHeight != 3 || got.OneTimePub != pub {
 		t.Errorf("GetUTXO: height=%d pub=%x", got.BlockHeight, got.OneTimePub[:4])
