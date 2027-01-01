@@ -9,6 +9,8 @@ import (
 	"github.com/aperod/aperod/crypto"
 )
 
+// ErrStakedCollateralRingMember marks a CLSAG ring member reserved as validator
+// collateral, either in canonical state or by a valid deposit in this block.
 var ErrStakedCollateralRingMember = errors.New("ring member is staked collateral")
 
 // VestingLock holds the genesis vesting state needed to enforce spending

@@ -14,8 +14,8 @@ import (
 
 // ErrOutOfGas and ErrReadOnlyWrite identify gas and read-only execution failures.
 var (
-	ErrOutOfGas      = errors.New("avm: out of gas")
-	ErrReadOnlyWrite = errors.New("avm: write attempted in read-only execution")
+	ErrOutOfGas          = errors.New("avm: out of gas")
+	ErrReadOnlyWrite     = errors.New("avm: write attempted in read-only execution")
 	ErrStateStoreFailure = errors.New("avm: backing state store failure")
 )
 
