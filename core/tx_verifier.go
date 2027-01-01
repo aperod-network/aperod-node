@@ -2,11 +2,16 @@ package core
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/aperod/aperod/crypto"
 )
+
+// ErrStakedCollateralRingMember marks a CLSAG ring member reserved as validator
+// collateral, either in canonical state or by a valid deposit in this block.
+var ErrStakedCollateralRingMember = errors.New("ring member is staked collateral")
 
 // VestingLock holds the genesis vesting state needed to enforce spending
 // restrictions on locked genesis allocations at the protocol level.
@@ -179,6 +184,13 @@ func (v *TxVerifier) VerifyTx(tx *Transaction) error {
 // that would include tx. Callers admitting transactions to a mempool must pass
 // the next candidate block height.
 func (v *TxVerifier) VerifyTxAtHeight(tx *Transaction, height uint64) error {
+	return v.VerifyTxAtHeightWithStakeTxs(tx, height, nil)
+}
+
+// VerifyTxAtHeightWithStakeTxs verifies a transaction against the candidate
+// block's already-screened stake deposits. This lets the proposer exclude a
+// CLSAG decoy invalidated by a same-block stake burn before signing the block.
+func (v *TxVerifier) VerifyTxAtHeightWithStakeTxs(tx *Transaction, height uint64, stakeTxs []Transaction) error {
 	if tx != nil && (tx.IsStakeSlashSettlementV2() || tx.IsValidatorInactivitySettlement()) {
 		return fmt.Errorf("tx verifier: validator penalty settlement is consensus-only")
 	}
@@ -200,7 +212,33 @@ func (v *TxVerifier) VerifyTxAtHeight(tx *Transaction, height uint64) error {
 			return err
 		}
 	}
-	return v.verifyTx(tx, nil, height)
+	return v.verifyTx(tx, v.blockStakeBurns(stakeTxs, height), height)
+}
+
+func (v *TxVerifier) blockStakeBurns(stakeTxs []Transaction, height uint64) map[UTXOKey]struct{} {
+	burns := make(map[UTXOKey]struct{})
+	if v.stakedCollateralRingExclusionActivationHeight == 0 ||
+		height < v.stakedCollateralRingExclusionActivationHeight {
+		return burns
+	}
+	for _, tx := range stakeTxs {
+		if !tx.IsStake() {
+			continue
+		}
+		switch len(tx.Extra) {
+		case StakePayloadSizeV2:
+			action, _, _, _, burnTxHash, burnOutIdx, _, err := DecodeStakeExtraV2(tx.Extra)
+			if err == nil && action == StakeDeposit {
+				burns[UTXOKey{TxHash: burnTxHash, OutputIndex: burnOutIdx}] = struct{}{}
+			}
+		case StakePayloadSizeV3:
+			action, _, _, _, burnTxHash, burnOutIdx, _, _, err := DecodeStakeExtraV3(tx.Extra)
+			if err == nil && action == StakeDeposit {
+				burns[UTXOKey{TxHash: burnTxHash, OutputIndex: burnOutIdx}] = struct{}{}
+			}
+		}
+	}
+	return burns
 }
 
 func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struct{}, height uint64) error {
@@ -416,8 +454,8 @@ func (v *TxVerifier) verifyTx(tx *Transaction, blockStakeBurns map[UTXOKey]struc
 					if activation := v.stakedCollateralRingExclusionActivationHeight; activation > 0 && height >= activation {
 						_, stakedInBlock := blockStakeBurns[UTXOKey{TxHash: utxo.TxHash, OutputIndex: utxo.OutputIndex}]
 						if stakedInBlock || v.utxos.IsStaked(utxo.TxHash, utxo.OutputIndex) {
-							return fmt.Errorf("tx %x: input %d ring member %d is staked collateral",
-								txHashPrefix[:8], i, j)
+							return fmt.Errorf("tx %x: input %d ring member %d: %w",
+								txHashPrefix[:8], i, j, ErrStakedCollateralRingMember)
 						}
 					}
 				}
@@ -669,28 +707,7 @@ func (v *TxVerifier) verifyBlock(block *Block, registryValidatedSlashV2 bool) er
 		v.lpodBeneficiaryActivationHeight > 0 || v.lpodRecoveryActivationHeight > 0) && block.Header.Height == 0 {
 		return fmt.Errorf("height-aware block verification requires a nonzero block height")
 	}
-	blockStakeBurns := make(map[UTXOKey]struct{})
-	enforceStakedCollateralRule := v.stakedCollateralRingExclusionActivationHeight > 0 &&
-		block.Header.Height >= v.stakedCollateralRingExclusionActivationHeight
-	if enforceStakedCollateralRule {
-		for _, tx := range block.Txs {
-			if !tx.IsStake() {
-				continue
-			}
-			switch len(tx.Extra) {
-			case StakePayloadSizeV2:
-				action, _, _, _, burnTxHash, burnOutIdx, _, err := DecodeStakeExtraV2(tx.Extra)
-				if err == nil && action == StakeDeposit {
-					blockStakeBurns[UTXOKey{TxHash: burnTxHash, OutputIndex: burnOutIdx}] = struct{}{}
-				}
-			case StakePayloadSizeV3:
-				action, _, _, _, burnTxHash, burnOutIdx, _, _, err := DecodeStakeExtraV3(tx.Extra)
-				if err == nil && action == StakeDeposit {
-					blockStakeBurns[UTXOKey{TxHash: burnTxHash, OutputIndex: burnOutIdx}] = struct{}{}
-				}
-			}
-		}
-	}
+	blockStakeBurns := v.blockStakeBurns(block.Txs, block.Header.Height)
 	for i, tx := range block.Txs {
 		if tx.IsCoinbase() || tx.IsGuardianFund() || tx.IsLPoD() || tx.IsLPoDPayout() {
 			continue // no crypto proofs on coinbase; policy checked separately

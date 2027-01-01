@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -46,6 +47,36 @@ type BlockExecutor struct {
 	securityHardeningActivationHeight uint64
 }
 
+// TransactionError identifies the transaction whose AVM execution made a
+// candidate block invalid. Producers may omit that transaction and retry;
+// validators must continue rejecting the received block as a whole.
+type TransactionError struct {
+	Index         int
+	Deterministic bool
+	Err           error
+}
+
+func (e *TransactionError) Error() string {
+	return fmt.Sprintf("avm: transaction at block index %d: %v", e.Index, e.Err)
+}
+
+func (e *TransactionError) Unwrap() error { return e.Err }
+
+func transactionError(index int, height uint64, stage string, err error) error {
+	return &TransactionError{
+		Index: index,
+		Err:   fmt.Errorf("avm: block %d tx[%d] %s: %w", height, index, stage, err),
+	}
+}
+
+func invalidTransactionError(index int, height uint64, stage string, err error) error {
+	return &TransactionError{
+		Index:         index,
+		Deterministic: true,
+		Err:           fmt.Errorf("avm: block %d tx[%d] %s: %w", height, index, stage, err),
+	}
+}
+
 // NewBlockExecutor creates a block executor with the historical nesting policy.
 func NewBlockExecutor(store Store) *BlockExecutor {
 	return &BlockExecutor{store: store}
@@ -80,16 +111,16 @@ func (e *BlockExecutor) PrepareBlock(ctx context.Context, block *core.Block) (*P
 			continue
 		}
 		if err := tx.AVM.Validate(); err != nil {
-			return nil, fmt.Errorf("avm: block %d tx[%d] payload: %w", block.Header.Height, index, err)
+			return nil, invalidTransactionError(index, block.Header.Height, "payload", err)
 		}
 		payload := tx.AVM
 		expectedNonce, err := loadNonce(overlay, payload.Signer)
 		if err != nil {
-			return nil, fmt.Errorf("avm: block %d tx[%d] nonce read: %w", block.Header.Height, index, err)
+			return nil, transactionError(index, block.Header.Height, "nonce read", err)
 		}
 		if payload.Nonce != expectedNonce {
-			return nil, fmt.Errorf("avm: block %d tx[%d] nonce %d, expected %d",
-				block.Header.Height, index, payload.Nonce, expectedNonce)
+			return nil, invalidTransactionError(index, block.Header.Height, "nonce",
+				fmt.Errorf("got %d, expected %d", payload.Nonce, expectedNonce))
 		}
 
 		var code []byte
@@ -97,21 +128,22 @@ func (e *BlockExecutor) PrepareBlock(ctx context.Context, block *core.Block) (*P
 		case core.AVMDeployContract:
 			code = payload.Code
 			if _, exists, getErr := overlay.Get(contractCodeKey(payload.ContractID)); getErr != nil {
-				return nil, fmt.Errorf("avm: block %d tx[%d] contract lookup: %w", block.Header.Height, index, getErr)
+				return nil, transactionError(index, block.Header.Height, "contract lookup", getErr)
 			} else if exists {
-				return nil, fmt.Errorf("avm: block %d tx[%d] contract already exists", block.Header.Height, index)
+				return nil, invalidTransactionError(index, block.Header.Height, "contract lookup",
+					fmt.Errorf("contract already exists"))
 			}
 		case core.AVMExecuteContract:
 			var exists bool
 			code, exists, err = overlay.Get(contractCodeKey(payload.ContractID))
 			if err != nil {
-				return nil, fmt.Errorf("avm: block %d tx[%d] load code: %w", block.Header.Height, index, err)
+				return nil, transactionError(index, block.Header.Height, "load code", err)
 			}
 			if !exists {
-				return nil, fmt.Errorf("avm: block %d tx[%d] contract not found", block.Header.Height, index)
+				return nil, invalidTransactionError(index, block.Header.Height, "load code", fmt.Errorf("contract not found"))
 			}
 		default:
-			return nil, fmt.Errorf("avm: block %d tx[%d] unknown action", block.Header.Height, index)
+			return nil, invalidTransactionError(index, block.Header.Height, "action", fmt.Errorf("unknown action"))
 		}
 
 		accessList := make([]Access, len(payload.AccessList))
@@ -132,7 +164,12 @@ func (e *BlockExecutor) PrepareBlock(ctx context.Context, block *core.Block) (*P
 			AccessList: accessList,
 		}, maxNestingDepth)
 		if executeErr != nil {
-			return nil, fmt.Errorf("avm: block %d tx[%d] execution: %w", block.Header.Height, index, executeErr)
+			if errors.Is(executeErr, ErrStateStoreFailure) ||
+				errors.Is(executeErr, context.Canceled) ||
+				errors.Is(executeErr, context.DeadlineExceeded) {
+				return nil, transactionError(index, block.Header.Height, "execution", executeErr)
+			}
+			return nil, invalidTransactionError(index, block.Header.Height, "execution", executeErr)
 		}
 
 		metadataWrites := []Write{{Key: signerNonceKey(payload.Signer), Value: encodeNonce(payload.Nonce + 1)}}
@@ -149,7 +186,7 @@ func (e *BlockExecutor) PrepareBlock(ctx context.Context, block *core.Block) (*P
 		}
 		metadataWrites = append(metadataWrites, Write{Key: receiptKey(txHash), Value: encodeReceipt(receipt)})
 		if err := overlay.Apply(metadataWrites); err != nil {
-			return nil, fmt.Errorf("avm: block %d tx[%d] stage metadata: %w", block.Header.Height, index, err)
+			return nil, transactionError(index, block.Header.Height, "stage metadata", err)
 		}
 		prepared.Receipts = append(prepared.Receipts, receipt)
 	}

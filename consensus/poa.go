@@ -1098,14 +1098,54 @@ func (e *Engine) tick() error {
 			block.Header.Height, err)
 	}
 
-	preparedAVM, err := e.prepareAVMBlock(block)
-	if err != nil {
-		for _, tx := range block.Txs {
-			if tx.IsAVM() {
-				e.pool.BanTx(tx.Hash())
-			}
+	var preparedAVM *avm.PreparedBlock
+	for {
+		preparedAVM, err = e.prepareAVMBlock(block)
+		if err == nil {
+			break
 		}
-		return fmt.Errorf("self-produced block %d AVM execution failed: %w", block.Header.Height, err)
+		var txErr *avm.TransactionError
+		if !errors.As(err, &txErr) || txErr.Index < 0 || txErr.Index >= len(block.Txs) {
+			return fmt.Errorf("self-produced block %d AVM execution failed: %w", block.Header.Height, err)
+		}
+		if !txErr.Deterministic {
+			return fmt.Errorf("self-produced block %d AVM transaction could not be safely classified for eviction: %w",
+				block.Header.Height, err)
+		}
+		failedTx := block.Txs[txErr.Index]
+		hash := failedTx.Hash()
+		if !failedTx.IsAVM() {
+			return fmt.Errorf("self-produced block %d AVM error points to non-AVM tx[%d]: %w",
+				block.Header.Height, txErr.Index, err)
+		}
+		if _, pending := e.pool.Get(hash); !pending {
+			return fmt.Errorf("self-produced block %d protocol AVM tx[%d] failed execution: %w",
+				block.Header.Height, txErr.Index, err)
+		}
+		e.log.Warn("produceBlock: removing only AVM transaction that fails against earlier same-block state",
+			"height", block.Header.Height, "index", txErr.Index, "hash", hash, "err", err)
+		e.pool.Remove(hash)
+		block.Txs = append(block.Txs[:txErr.Index], block.Txs[txErr.Index+1:]...)
+		block.Header.MerkleRoot = core.MerkleRoot(block.Txs)
+		if block.Header.Version == core.WitnessHeaderVersion {
+			block.Header.WitnessRoot = core.WitnessRootV1(block.Txs)
+		}
+		if err := e.validateCoinbasePolicy(block); err != nil {
+			return fmt.Errorf("self-produced block %d after AVM filtering failed coinbase policy: %w",
+				block.Header.Height, err)
+		}
+		if err := e.validateBlockEconomics(block); err != nil {
+			return fmt.Errorf("self-produced block %d after AVM filtering failed fee policy: %w",
+				block.Header.Height, err)
+		}
+		if err := e.validateRingCTV4Activation(block); err != nil {
+			return fmt.Errorf("self-produced block %d after AVM filtering failed RingCT policy: %w",
+				block.Header.Height, err)
+		}
+		if err := e.validateSelfProducedBlock(block); err != nil {
+			return fmt.Errorf("self-produced block %d after AVM filtering failed block verification: %w",
+				block.Header.Height, err)
+		}
 	}
 
 	// All deterministic preflight and AVM execution have succeeded. Fsync the
@@ -1232,6 +1272,9 @@ func (e *Engine) tick() error {
 	e.mu.Lock()
 	e.baseFee = newFee
 	e.mu.Unlock()
+	// Remove included txs before applying the new fee so they are not counted
+	// as underpriced evictions after they have already been mined.
+	e.pool.RemoveBlock(block)
 	e.pool.SetBaseFee(newFee)
 
 	// Stake changes were already applied above.
@@ -1246,10 +1289,6 @@ func (e *Engine) tick() error {
 			"active_validators", len(newSet),
 		)
 	}
-
-	// Remove included transactions from mempool (same as acceptBlock does for
-	// incoming blocks — without this, txs would be re-included every block).
-	e.pool.RemoveBlock(block)
 
 	// Notify any block-source-agnostic listeners (e.g. periodic snapshotting).
 	if e.cfg.OnBlockAccepted != nil {
@@ -2196,7 +2235,14 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 	// block-wide rule applies, before selecting a set that could fail as a
 	// whole and stall production.
 	e.pool.ReconcileOutputKeyReservations(height)
-	raw := e.pool.SelectTxs(2000) // up to 2000 txs per block (verifier hard limit)
+	// Keep at least half of the consensus byte limit available for protocol
+	// transactions (rewards, penalties, sale intents and LPoD settlement), and
+	// reserve count slots for those transactions as well. The exact final block
+	// limits are checked again after all protocol transactions are assembled.
+	raw := e.pool.SelectTxsWithLimits(
+		core.MaxTransactionsPerBlock-256,
+		core.MaxBlockBytes/2,
+	)
 	rewardActivation := e.rewardAuthorizationActivationHeight()
 	rewardAuthorizationActive := rewardActivation > 0 && height >= rewardActivation
 
@@ -2261,6 +2307,26 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 		txs = append(txs, sales...)
 	}
 
+	if e.cfg.Registry != nil {
+		screened := make([]core.Transaction, 0, len(txs))
+		stakePrefix := make([]core.Transaction, 0)
+		for i := range txs {
+			tx := txs[i]
+			if tx.IsStake() {
+				probe := append(append([]core.Transaction(nil), stakePrefix...), tx)
+				if err := e.cfg.Registry.ValidateBlockStakeTxs(probe, height); err != nil {
+					e.log.Warn("produceBlock: evicting stale stake transaction",
+						"hash", tx.Hash(), "height", height, "err", err)
+					e.pool.Remove(tx.Hash())
+					continue
+				}
+				stakePrefix = append(stakePrefix, tx)
+			}
+			screened = append(screened, tx)
+		}
+		txs = screened
+	}
+
 	// Pre-screen: re-verify each ring-sig tx against the current UTXO set
 	// BEFORE including it in the block.  A tx that passed Add() when it
 	// entered the mempool may now have an invalid ring sig if the UTXOSet
@@ -2283,6 +2349,18 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 				screened = append(screened, *tx)
 				continue
 			}
+			if !tx.IsSale() && !tx.IsLPoD() && !tx.IsLPoDPosition() &&
+				!tx.IsLPoDPayout() {
+				requiredFee, feeErr := core.RequiredFeeAt(*tx, e.expectedBaseFeeAt(height))
+				if feeErr != nil || tx.Fee < requiredFee {
+					hash := tx.Hash()
+					e.log.Info("produceBlock: removing transaction below candidate base fee",
+						"hash", hash, "height", height, "fee", tx.Fee,
+						"required_fee", requiredFee, "err", feeErr)
+					e.pool.Remove(hash)
+					continue
+				}
+			}
 			if err := e.validateVersionWithSales(tx, height, e.cfg.RingCTV4ActivationHeight); err != nil {
 				hash := tx.Hash()
 				e.log.Warn("produceBlock: banning tx rejected by RingCT activation policy",
@@ -2298,7 +2376,14 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 				screened = append(screened, *tx)
 				continue
 			}
-			if err := e.txVerifier.VerifyTxAtHeight(tx, height); err != nil {
+			if err := e.txVerifier.VerifyTxAtHeightWithStakeTxs(tx, height, txs); err != nil {
+				if errors.Is(err, core.ErrStakedCollateralRingMember) {
+					hash := tx.Hash()
+					e.log.Info("produceBlock: removing transfer whose ring decoy is deposited as stake in this block",
+						"hash", hash, "height", height, "err", err)
+					e.pool.Remove(hash)
+					continue
+				}
 				hash := tx.Hash()
 				e.log.Warn("produceBlock: banning mempool tx that failed re-verification",
 					"hash", hash,
@@ -2313,26 +2398,6 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 		}
 		txs = screened
 	}
-	if e.cfg.Registry != nil {
-		screened := make([]core.Transaction, 0, len(txs))
-		stakePrefix := make([]core.Transaction, 0)
-		for i := range txs {
-			tx := txs[i]
-			if tx.IsStake() {
-				probe := append(append([]core.Transaction(nil), stakePrefix...), tx)
-				if err := e.cfg.Registry.ValidateBlockStakeTxs(probe, height); err != nil {
-					e.log.Warn("produceBlock: evicting stale stake transaction",
-						"hash", tx.Hash(), "height", height, "err", err)
-					e.pool.Remove(tx.Hash())
-					continue
-				}
-				stakePrefix = append(stakePrefix, tx)
-			}
-			screened = append(screened, tx)
-		}
-		txs = screened
-	}
-
 	// Burn only the protocol base fee, signed intentional burns, and AVM gas
 	// after its activation. The remaining fee is a validator priority tip.
 	currentBaseFee := e.expectedBaseFeeAt(height)
@@ -2552,7 +2617,16 @@ func (e *Engine) buildUnsignedBlock(height, round uint64, parent *core.Block) (*
 			"price_usd", float64(oraclePrice)/oraclePriceScale,
 		)
 	}
-	return &core.Block{Header: header, Txs: txs}, nil
+	block := &core.Block{Header: header, Txs: txs}
+	if len(block.Txs) > core.MaxTransactionsPerBlock {
+		return nil, fmt.Errorf("constructed block transaction count %d exceeds consensus maximum %d",
+			len(block.Txs), core.MaxTransactionsPerBlock)
+	}
+	if size := block.Size(); size > core.MaxBlockBytes {
+		return nil, fmt.Errorf("constructed block size %d exceeds consensus maximum %d (pool selection reserved system-transaction space)",
+			size, core.MaxBlockBytes)
+	}
+	return block, nil
 }
 
 // evictOutputKeyCollisions bans and removes pending transactions that reuse a
@@ -2779,8 +2853,11 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 	e.baseFee = newFee
 	e.mu.Unlock()
 
-	// Propagate new base fee to the mempool so incoming txs are validated at
-	// the correct rate immediately.
+	// Remove included txs before applying the new fee so they are not counted
+	// as underpriced evictions after they have already been mined.
+	e.pool.RemoveBlock(block)
+	// Propagate the new fee and evict stale entries before more transactions
+	// can enter the pool.
 	e.pool.SetBaseFee(newFee)
 
 	if burnedNAPR > 0 {
@@ -2816,9 +2893,6 @@ func (e *Engine) handleIncomingBlock(block *core.Block) error {
 		"txs", len(block.Txs),
 		"validator", block.Header.ValidatorPub.ID(),
 	)
-
-	// Remove included transactions from mempool
-	e.pool.RemoveBlock(block)
 
 	// Notify any block-source-agnostic listeners (e.g. periodic snapshotting).
 	if e.cfg.OnBlockAccepted != nil {

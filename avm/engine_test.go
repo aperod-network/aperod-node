@@ -161,6 +161,54 @@ func stateWriteModule(outOfGas bool) []byte {
 	return wabinbinary.EncodeModule(module)
 }
 
+func stateReadZeroBufferModule() []byte {
+	module := &wasm.Module{
+		TypeSection: []*wasm.FunctionType{
+			{Params: []wasm.ValueType{wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32}, Results: []wasm.ValueType{wasm.ValueTypeI32}},
+			{},
+		},
+		ImportSection: []*wasm.Import{
+			{Type: wasm.ExternTypeFunc, Module: "apro", Name: "state_write", DescFunc: 0},
+			{Type: wasm.ExternTypeFunc, Module: "apro", Name: "state_read", DescFunc: 0},
+		},
+		FunctionSection: []wasm.Index{1, 1},
+		MemorySection:   &wasm.Memory{Min: 1, Max: MaxMemoryPages, IsMaxEncoded: true},
+		ExportSection: []*wasm.Export{
+			{Type: wasm.ExternTypeFunc, Name: "write", Index: wasm.Index(2)},
+			{Type: wasm.ExternTypeFunc, Name: "read", Index: wasm.Index(3)},
+			{Type: wasm.ExternTypeMemory, Name: "memory", Index: 0},
+		},
+		CodeSection: []*wasm.Code{
+			{Body: []byte{
+				wasm.OpcodeI32Const, 0,
+				wasm.OpcodeI32Const, 3,
+				wasm.OpcodeI32Const, 3,
+				wasm.OpcodeI32Const, 5,
+				wasm.OpcodeCall, 0,
+				wasm.OpcodeDrop,
+				wasm.OpcodeEnd,
+			}},
+			{Body: []byte{
+				wasm.OpcodeI32Const, 0,
+				wasm.OpcodeI32Const, 3,
+				wasm.OpcodeI32Const, 3,
+				wasm.OpcodeI32Const, 0,
+				wasm.OpcodeCall, 1,
+				wasm.OpcodeDrop,
+				wasm.OpcodeEnd,
+			}},
+		},
+		DataSection: []*wasm.DataSegment{{
+			OffsetExpression: &wasm.ConstantExpression{
+				Opcode: wasm.OpcodeI32Const,
+				Data:   []byte{0},
+			},
+			Init: []byte("keyvalue"),
+		}},
+	}
+	return wabinbinary.EncodeModule(module)
+}
+
 func minimalModule(params, results []wasm.ValueType, body []byte, imports []*wasm.Import) []byte {
 	module := &wasm.Module{
 		TypeSection:     []*wasm.FunctionType{{Params: params, Results: results}},

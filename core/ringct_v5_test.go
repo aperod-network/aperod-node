@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,6 +219,14 @@ func TestRingCTV5RejectsStakedCollateralAcrossRestartAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	stakeTx := core.Transaction{Version: core.TxVersionStake, Extra: stakeExtra}
+	if err := verifier.VerifyTxAtHeight(&result.Tx, stakedCollateralActivationHeight); err != nil {
+		t.Fatalf("standalone CLSAG transfer rejected before same-block stake deposit: %v", err)
+	}
+	if err := verifier.VerifyTxAtHeightWithStakeTxs(
+		&result.Tx, stakedCollateralActivationHeight, []core.Transaction{stakeTx},
+	); !errors.Is(err, core.ErrStakedCollateralRingMember) {
+		t.Fatalf("producer-aware verification error = %v, want same-block staked-collateral conflict", err)
+	}
 	if err := verifier.VerifyBlock(&core.Block{
 		Header: core.BlockHeader{Height: stakedCollateralActivationHeight - 1},
 		Txs:    []core.Transaction{result.Tx, stakeTx},
