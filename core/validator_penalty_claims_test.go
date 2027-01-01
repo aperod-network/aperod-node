@@ -2,6 +2,7 @@ package core
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,37 @@ func TestPlanValidatorPenaltyClaimsBoundariesAndOverflow(t *testing.T) {
 			if err == nil && test.name == "full-burn" &&
 				(after.StakeNAPR != 0 || after.UnbondingQueue[0].Amount != 0) {
 				t.Fatalf("full debit left claims: %+v", after)
+			}
+		})
+	}
+}
+
+func TestValidatorPenaltyClaimBucketCountRejectsOverflow(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	maxBuckets := maxInt / 8
+	for _, test := range []struct {
+		name, wantError string
+		unbonding       int
+		matured         int
+		wantCount       int
+	}{
+		{name: "empty", wantCount: 1},
+		{name: "combined allocation limit", unbonding: maxBuckets - 2, matured: 1, wantCount: maxBuckets},
+		{name: "negative unbonding length", unbonding: -1, wantError: "overflows int"},
+		{name: "negative matured length", matured: -1, wantError: "overflows int"},
+		{name: "uint64 allocation size overflow", unbonding: maxBuckets, wantError: "overflows int"},
+		{name: "combined length overflow", unbonding: maxBuckets - 2, matured: 2, wantError: "overflows int"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			count, err := validatorPenaltyClaimBucketCount(test.unbonding, test.matured)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("error = %v, want substring %q", err, test.wantError)
+				}
+				return
+			}
+			if err != nil || count != test.wantCount {
+				t.Fatalf("count = %d, error = %v, want %d", count, err, test.wantCount)
 			}
 		})
 	}
