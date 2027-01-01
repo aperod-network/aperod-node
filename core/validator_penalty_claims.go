@@ -18,8 +18,14 @@ func planValidatorPenaltyClaims(
 	if entry == nil {
 		return 0, nil, fmt.Errorf("validator penalty claims: entry required")
 	}
+	bucketCount, err := validatorPenaltyClaimBucketCount(
+		len(entry.UnbondingQueue), len(entry.MaturedUnbondingQueue),
+	)
+	if err != nil {
+		return 0, nil, err
+	}
 	after = cloneValidatorEntry(entry)
-	buckets := make([]uint64, 1+len(entry.UnbondingQueue)+len(entry.MaturedUnbondingQueue))
+	buckets := make([]uint64, bucketCount)
 	buckets[0] = entry.StakeNAPR
 	for i, request := range entry.UnbondingQueue {
 		buckets[1+i] = request.Amount
@@ -90,4 +96,15 @@ func planValidatorPenaltyClaims(
 		after.MaturedUnbondingQueue[i].Amount = buckets[maturedOffset+i]
 	}
 	return exposure, after, nil
+}
+
+func validatorPenaltyClaimBucketCount(unbondingCount, maturedCount int) (int, error) {
+	maxInt := int(^uint(0) >> 1)
+	maxBuckets := maxInt / 8 // buckets and remainders are uint64 slices.
+	if unbondingCount < 0 || maturedCount < 0 ||
+		unbondingCount > maxBuckets-1 ||
+		maturedCount > maxBuckets-1-unbondingCount {
+		return 0, fmt.Errorf("validator penalty claims: bucket allocation size overflows int")
+	}
+	return 1 + unbondingCount + maturedCount, nil
 }
