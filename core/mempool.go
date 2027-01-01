@@ -161,7 +161,44 @@ func (m *Mempool) SetBaseFee(baseFeePerByte uint64) {
 	}
 	m.mu.Lock()
 	m.cfg.BaseFeePerByte = baseFeePerByte
+	for hash, entry := range m.entries {
+		required, err := RequiredFeeAt(entry.Tx, baseFeePerByte)
+		if err == nil && entry.Tx.Fee >= required {
+			continue
+		}
+		m.removeEntryLocked(hash, entry)
+		m.evictionsTotal++
+		m.log.Info("mempool: evicted transaction below updated base fee",
+			"hash", fmt.Sprintf("%x", hash[:8]),
+			"fee", entry.Tx.Fee,
+			"required_fee", required,
+		)
+	}
 	m.mu.Unlock()
+}
+
+// RequiredFeeAt returns the minimum transaction fee under the supplied base
+// fee, including reserved AVM gas and intentional burn value.
+func RequiredFeeAt(tx Transaction, baseFeePerByte uint64) (uint64, error) {
+	if tx.IsCoinbase() || tx.IsStake() || tx.IsGuardianFund() ||
+		tx.IsLPoD() || tx.IsLPoDPosition() || tx.IsLPoDPayout() || tx.IsSale() {
+		return 0, nil
+	}
+	minFee := tx.MinFeeAt(baseFeePerByte)
+	if tx.IsAVM() {
+		gasFee, err := AVMGasFee(tx.AVM.GasLimit)
+		if err != nil || minFee > ^uint64(0)-gasFee {
+			return 0, fmt.Errorf("AVM gas fee overflows")
+		}
+		minFee += gasFee
+	}
+	if burn, isBurn := tx.BurnAmount(); isBurn {
+		if minFee > ^uint64(0)-burn {
+			return 0, fmt.Errorf("intentional burn fee overflows")
+		}
+		minFee += burn
+	}
+	return minFee, nil
 }
 
 // SetStakeAdmissionCheck installs the canonical stake preflight. The callback
@@ -279,30 +316,16 @@ func (m *Mempool) Add(tx Transaction) error {
 		return fmt.Errorf("mempool: tx too large: %d bytes (max %d)", size, m.cfg.MaxTxSize)
 	}
 
-	// Stake transactions are fee-exempt:
-	// stake = validator deposit/withdrawal (protocol-level, not ring-sig tx)
-	if !tx.IsStake() && !tx.IsLPoDPosition() {
-		m.mu.RLock()
-		baseFee := m.cfg.BaseFeePerByte
-		m.mu.RUnlock()
-		minFee := tx.MinFeeAt(baseFee)
-		if tx.IsAVM() {
-			gasFee, err := AVMGasFee(tx.AVM.GasLimit)
-			if err != nil || minFee > ^uint64(0)-gasFee {
-				return fmt.Errorf("mempool: AVM gas fee overflows")
-			}
-			minFee += gasFee
-		}
-		if burn, isBurn := tx.BurnAmount(); isBurn {
-			if minFee > ^uint64(0)-burn || tx.Fee < minFee+burn {
-				return fmt.Errorf("mempool: intentional burn fee too low: %d nAPRO < %d nAPRO minimum base fee plus burn",
-					tx.Fee, minFee+burn)
-			}
-		}
-		if tx.Fee < minFee {
-			return fmt.Errorf("mempool: fee too low: %d nAPRO < %d nAPRO minimum (base plus reserved AVM gas)",
-				tx.Fee, minFee)
-		}
+	m.mu.RLock()
+	baseFee := m.cfg.BaseFeePerByte
+	m.mu.RUnlock()
+	minFee, feeErr := RequiredFeeAt(tx, baseFee)
+	if feeErr != nil {
+		return fmt.Errorf("mempool: %w", feeErr)
+	}
+	if tx.Fee < minFee {
+		return fmt.Errorf("mempool: fee too low: %d nAPRO < %d nAPRO minimum (base plus reserved AVM gas and intentional burn)",
+			tx.Fee, minFee)
 	}
 
 	// Module preflight follows authorization, size and fee validation.
@@ -355,6 +378,17 @@ func (m *Mempool) Add(tx Transaction) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// Base fee may have changed while expensive validation and admission
+	// callbacks ran without the pool lock. Recheck at the insertion boundary.
+	minFee, feeErr = RequiredFeeAt(tx, m.cfg.BaseFeePerByte)
+	if feeErr != nil {
+		return fmt.Errorf("mempool: %w", feeErr)
+	}
+	if tx.Fee < minFee {
+		return fmt.Errorf("mempool: fee too low at insertion: %d nAPRO < %d nAPRO minimum",
+			tx.Fee, minFee)
+	}
 
 	if _, exists := m.entries[hash]; exists {
 		return fmt.Errorf("mempool: duplicate tx %x", hash[:8])
@@ -468,18 +502,24 @@ func (m *Mempool) Remove(hash crypto.Hash32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if entry, ok := m.entries[hash]; ok {
-		for _, inp := range entry.Tx.Inputs {
+		m.removeEntryLocked(hash, entry)
+	}
+}
+
+func (m *Mempool) removeEntryLocked(hash crypto.Hash32, entry *mempoolEntry) {
+	for _, inp := range entry.Tx.Inputs {
+		if m.keyImages[inp.KeyImage] == hash {
 			delete(m.keyImages, inp.KeyImage)
 		}
-		m.releasePendingOutputKeysLocked(entry)
-		m.removeStakeSenderLocked(entry)
-		m.removeAVMSignerLocked(entry)
-		m.totalBytes -= entry.Size
-		if m.totalBytes < 0 {
-			m.totalBytes = 0
-		}
-		delete(m.entries, hash)
 	}
+	m.releasePendingOutputKeysLocked(entry)
+	m.removeStakeSenderLocked(entry)
+	m.removeAVMSignerLocked(entry)
+	m.totalBytes -= entry.Size
+	if m.totalBytes < 0 {
+		m.totalBytes = 0
+	}
+	delete(m.entries, hash)
 }
 
 // removeStakeSenderLocked clears the stakeSenders entry for a stake tx entry.
@@ -680,9 +720,19 @@ func (m *Mempool) IsPrivileged(hash crypto.Hash32) bool {
 // validator tip income and ensuring high-priority txs are included first.
 // Used by the block proposer to fill a block.
 func (m *Mempool) SelectTxs(n int) []Transaction {
+	return m.SelectTxsWithLimits(n, 0)
+}
+
+// SelectTxsWithLimits returns the highest fee-rate transactions that fit both
+// the transaction-count limit and the byte budget. A zero byte limit means
+// unlimited bytes, matching SelectTxs.
+func (m *Mempool) SelectTxsWithLimits(n, maxBytes int) []Transaction {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	if n <= 0 {
+		return nil
+	}
 	entries := make([]*mempoolEntry, 0, len(m.entries))
 	for _, e := range m.entries {
 		entries = append(entries, e)
@@ -698,15 +748,24 @@ func (m *Mempool) SelectTxs(n int) []Transaction {
 		}
 		ri := entries[i].Tx.Fee / uint64(si)
 		rj := entries[j].Tx.Fee / uint64(sj)
-		return ri > rj
+		if ri != rj {
+			return ri > rj
+		}
+		hi, hj := entries[i].Hash, entries[j].Hash
+		return bytes.Compare(hi[:], hj[:]) < 0
 	})
 
-	if n > len(entries) {
-		n = len(entries)
-	}
-	txs := make([]Transaction, n)
-	for i := 0; i < n; i++ {
-		txs[i] = entries[i].Tx
+	txs := make([]Transaction, 0, min(n, len(entries)))
+	totalBytes := 0
+	for _, entry := range entries {
+		if len(txs) >= n {
+			break
+		}
+		if entry.Size <= 0 || (maxBytes > 0 && entry.Size > maxBytes-totalBytes) {
+			continue
+		}
+		txs = append(txs, entry.Tx)
+		totalBytes += entry.Size
 	}
 	return txs
 }

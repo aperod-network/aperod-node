@@ -299,6 +299,65 @@ func TestMempool_EvictLowestFeeOnCountCap(t *testing.T) {
 	_ = cheapestHash // already checked via pool.Count
 }
 
+func TestMempool_SelectionHonorsByteBudget(t *testing.T) {
+	pool := core.NewMempool(core.MempoolConfig{
+		MaxSize:        10,
+		MaxBytes:       1 << 20,
+		MaxTxSize:      1 << 20,
+		BaseFeePerByte: 1,
+	}, silentLogger())
+
+	small := makeTx(0, 41)
+	small.Fee = uint64(small.Size() * 2)
+	large := makeTx(0, 42)
+	large.Extra = make([]byte, 200)
+	large.Fee = uint64(large.Size() * 10)
+	if err := pool.Add(large); err != nil {
+		t.Fatalf("add large transaction: %v", err)
+	}
+	if err := pool.Add(small); err != nil {
+		t.Fatalf("add small transaction: %v", err)
+	}
+
+	selected := pool.SelectTxsWithLimits(10, small.Size())
+	if len(selected) != 1 || selected[0].Hash() != small.Hash() {
+		t.Fatalf("byte-limited selection = %d txs, want only the fitting small tx", len(selected))
+	}
+	if selected[0].Size() > small.Size() {
+		t.Fatalf("selected size %d exceeds budget %d", selected[0].Size(), small.Size())
+	}
+}
+
+func TestMempool_BaseFeeIncreaseEvictsAndRejectsUnderpricedTransactions(t *testing.T) {
+	pool := core.NewMempool(core.MempoolConfig{
+		MaxSize:        10,
+		MaxBytes:       1 << 20,
+		MaxTxSize:      1 << 20,
+		BaseFeePerByte: 1,
+	}, silentLogger())
+
+	underpriced := makeTx(0, 51)
+	underpriced.Fee = uint64(underpriced.Size())
+	if err := pool.Add(underpriced); err != nil {
+		t.Fatalf("add transaction at initial base fee: %v", err)
+	}
+
+	nextBaseFee := core.MinBaseFeePerByte * 2
+	pool.SetBaseFee(nextBaseFee)
+	if _, exists := pool.Get(underpriced.Hash()); exists {
+		t.Fatal("base fee update left an underpriced transaction selectable")
+	}
+	if err := pool.Add(underpriced); err == nil {
+		t.Fatal("mempool accepted a transaction below the updated base fee")
+	}
+
+	replacement := makeTx(0, 51)
+	replacement.Fee = uint64(replacement.Size()) * nextBaseFee
+	if err := pool.Add(replacement); err != nil {
+		t.Fatalf("evicted transaction left its key image reserved: %v", err)
+	}
+}
+
 // TestMempool_HighFeeRateSurvivesFlood fills the pool with low-fee-rate spam,
 // then adds a single high-fee-rate tx and confirms it is kept while spam is
 // displaced — the core property that makes mempool flooding economically costly

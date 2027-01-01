@@ -3,6 +3,7 @@ package avm
 import (
 	"context"
 	stded25519 "crypto/ed25519"
+	"errors"
 	"strings"
 	"testing"
 
@@ -42,13 +43,70 @@ func TestBlockExecutorRejectsReplayAndLeavesBaseUnchanged(t *testing.T) {
 	first := signedAVMTransaction(t, core.AVMDeployContract, [32]byte{}, 0, stateWriteModule(false))
 	second := first
 	block := &core.Block{Header: core.BlockHeader{Height: 10}, Txs: []core.Transaction{first, second}}
-	if _, err := executor.PrepareBlock(context.Background(), block); err == nil {
+	_, err := executor.PrepareBlock(context.Background(), block)
+	var txErr *TransactionError
+	if !errors.As(err, &txErr) || txErr.Index != 1 || !txErr.Deterministic {
+		t.Fatalf("PrepareBlock error = %v, want TransactionError at block index 1", err)
+	}
+	if err == nil {
 		t.Fatal("same-nonce replay accepted")
 	}
 	if len(store.data) != 0 {
 		t.Fatalf("failed block mutated base state: %d entries", len(store.data))
 	}
 }
+
+func TestBlockExecutorReturnsIndexForStateDependentZeroCapacityRead(t *testing.T) {
+	module := stateReadZeroBufferModule()
+	absentReader := signedAVMTransactionEntry(t, core.AVMDeployContract, [32]byte{}, 0, module, "read")
+	absentRead := signedAVMTransactionEntry(
+		t, core.AVMExecuteContract, [32]byte(absentReader.AVM.ContractID), 0, nil, "read",
+	)
+	if _, err := NewBlockExecutor(NewMemoryStore()).PrepareBlock(context.Background(), &core.Block{
+		Header: core.BlockHeader{Height: 10},
+		Txs:    []core.Transaction{absentReader, absentRead},
+	}); err != nil {
+		t.Fatalf("zero-capacity read of missing state should succeed: %v", err)
+	}
+
+	writer := signedAVMTransactionEntry(t, core.AVMDeployContract, [32]byte{}, 0, module, "write")
+	readAfterWrite := signedAVMTransactionEntry(
+		t, core.AVMExecuteContract, [32]byte(writer.AVM.ContractID), 0, nil, "read",
+	)
+	block := &core.Block{
+		Header: core.BlockHeader{Height: 10},
+		Txs:    []core.Transaction{writer, readAfterWrite},
+	}
+
+	_, err := NewBlockExecutor(NewMemoryStore()).PrepareBlock(context.Background(), block)
+	var txErr *TransactionError
+	if !errors.As(err, &txErr) || txErr.Index != 1 || !txErr.Deterministic {
+		t.Fatalf("PrepareBlock error = %v, want failing state-dependent read at index 1", err)
+	}
+	if !strings.Contains(err.Error(), "state read output buffer too small") {
+		t.Fatalf("PrepareBlock error = %v, want zero-capacity read failure", err)
+	}
+}
+
+func TestBlockExecutorDoesNotClassifyStoreFailureAsTransactionFault(t *testing.T) {
+	tx := signedAVMTransaction(t, core.AVMDeployContract, [32]byte{}, 0, stateReadZeroBufferModule())
+	_, err := NewBlockExecutor(failingReadStore{}).PrepareBlock(
+		context.Background(),
+		&core.Block{Header: core.BlockHeader{Height: 10}, Txs: []core.Transaction{tx}},
+	)
+	var txErr *TransactionError
+	if !errors.As(err, &txErr) || txErr.Deterministic {
+		t.Fatalf("PrepareBlock error = %v, want non-deterministic transaction-indexed store failure", err)
+	}
+}
+
+type failingReadStore struct{}
+
+func (failingReadStore) Get([]byte) ([]byte, bool, error) {
+	return nil, false, errors.New("temporary storage error")
+}
+
+func (failingReadStore) Apply([]Write) error { return nil }
 
 func TestBlockExecutorAppliesConsensusNestingLimitAtActivation(t *testing.T) {
 	const activationHeight = 10
@@ -89,6 +147,17 @@ func TestBlockExecutorDeterministicCommitment(t *testing.T) {
 }
 
 func signedAVMTransaction(t *testing.T, action core.AVMAction, contractID [32]byte, nonce uint64, code []byte) core.Transaction {
+	return signedAVMTransactionEntry(t, action, contractID, nonce, code, "run")
+}
+
+func signedAVMTransactionEntry(
+	t *testing.T,
+	action core.AVMAction,
+	contractID [32]byte,
+	nonce uint64,
+	code []byte,
+	entry string,
+) core.Transaction {
 	t.Helper()
 	publicKey, privateKey, err := stded25519.GenerateKey(nil)
 	if err != nil {
@@ -100,7 +169,7 @@ func signedAVMTransaction(t *testing.T, action core.AVMAction, contractID [32]by
 		Action:     action,
 		ContractID: contractID,
 		Code:       code,
-		Entry:      "run",
+		Entry:      entry,
 		GasLimit:   1_000,
 		Nonce:      nonce,
 		Signer:     signer,

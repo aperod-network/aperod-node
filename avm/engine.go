@@ -16,6 +16,7 @@ import (
 var (
 	ErrOutOfGas      = errors.New("avm: out of gas")
 	ErrReadOnlyWrite = errors.New("avm: write attempted in read-only execution")
+	ErrStateStoreFailure = errors.New("avm: backing state store failure")
 )
 
 // GasStateRead and the other host-call charges are measured in AVM gas units.
@@ -241,7 +242,7 @@ func instantiateHost(ctx context.Context, runtime wazero.Runtime, session *execu
 		}
 		value, found, err := session.state.get(key)
 		if err != nil {
-			session.fail(ctx, module, fmt.Errorf("avm: state read: %w", err))
+			session.fail(ctx, module, fmt.Errorf("avm: state read: %w: %w", ErrStateStoreFailure, err))
 			return ^uint32(0)
 		}
 		if !found {
