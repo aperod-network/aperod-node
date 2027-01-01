@@ -141,6 +141,19 @@ func TestRecoverAndSpendStakeSlashRemainderOutputInCLSAGV13(t *testing.T) {
 	_ = first.Sign(valPriv)
 	_ = second.Sign(valPriv)
 	proof := core.SlashBlockProof{First: first, Second: second}
+	authorityReplacementKey, authorityReplacement, err := crypto.GenerateValidatorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: 13, Parent: first.Hash(),
+		Identity: valPub, Replacement: authorityReplacement,
+		RegistrySHA256: crypto.HashStr("wallet-recovery-authority-registry"),
+	}
+	authorityFork.Possession, err = authorityReplacementKey.Sign(authorityFork.Message())
+	if err != nil {
+		t.Fatal(err)
+	}
 	registry.SetSlashProofVerifier(func(p core.SlashBlockProof, inclusionHeight uint64) (core.VerifiedSlashBlockProof, error) {
 		bodies := map[crypto.Hash32]core.Block{
 			p.First.Hash():  {Header: p.First},
@@ -150,7 +163,7 @@ func TestRecoverAndSpendStakeSlashRemainderOutputInCLSAGV13(t *testing.T) {
 		return core.VerifySlashBlockProof(p, core.SlashBlockContext{
 			Genesis: genesis, ActivationHeight: 12, InclusionHeight: inclusionHeight,
 			Retention: core.SlashBlockUntilCollateralReturn, InclusionParentHash: first.Hash(),
-			CheckpointHash: checkpoint,
+			CheckpointHash: checkpoint, AuthorityFork: authorityFork,
 			ValidateRetainedCollateral: func(parentHash crypto.Hash32, parentHeight uint64,
 				validator crypto.ValidatorPubKey, offense uint64) error {
 				if parentHash != first.Hash() || parentHeight != first.Height ||

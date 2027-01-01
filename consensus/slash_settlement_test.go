@@ -25,6 +25,8 @@ func TestDoubleProposalIsRecordedAndSettled(t *testing.T) {
 	must(err)
 	_, otherPub, err := crypto.GenerateValidatorKey()
 	must(err)
+	authorityReplacementKey, authorityReplacement, err := crypto.GenerateValidatorKey()
+	must(err)
 	db, err := store.Open(t.TempDir())
 	must(err)
 	defer func() { must(db.Close()) }()
@@ -51,6 +53,13 @@ func TestDoubleProposalIsRecordedAndSettled(t *testing.T) {
 		save(b)
 	}
 	canonical := chain.Tip()
+	authorityFork := &core.ValidatorAuthorityFork{
+		Version: 1, Genesis: genesis, Height: offense + 1, Parent: canonical.Hash(),
+		Identity: pub, Replacement: authorityReplacement,
+		RegistrySHA256: crypto.HashStr("slash-settlement-authority-registry"),
+	}
+	authorityFork.Possession, err = authorityReplacementKey.Sign(authorityFork.Message())
+	must(err)
 	must(db.SaveFinalityCommitteeSnapshot(store.FinalityCommitteeSnapshot{
 		Version: 1, Epoch: offense / core.EpochLength,
 		Validators: []crypto.ValidatorPubKey{pub}, BFTThresholdPPM: 666_667,
@@ -171,6 +180,7 @@ func TestDoubleProposalIsRecordedAndSettled(t *testing.T) {
 			},
 			Parent: parentBlock.Header, ParentHash: parentBlock.Hash(),
 			CanonicalHash: canonicalBlock.Hash(), Committee: []crypto.ValidatorPubKey{pub},
+			AuthorityFork: authorityFork,
 			ValidateStateCheckpoint: func(height uint64, hash crypto.Hash32, gotActivation uint64) error {
 				if height != activation-1 || hash != checkpointHash || gotActivation != activation {
 					return fmt.Errorf("wrong authenticated replay checkpoint")

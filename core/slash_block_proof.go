@@ -158,8 +158,9 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 	}
 	if c.ActivationHeight == 0 || first.Height < c.ActivationHeight ||
 		c.Retention != SlashBlockUntilCollateralReturn || c.ValidateRetainedCollateral == nil ||
-		c.InclusionParentHash == (crypto.Hash32{}) || c.ValidateStateCheckpoint == nil {
-		return fail("explicit activation, retained collateral, and authenticated replay checkpoint required")
+		c.InclusionParentHash == (crypto.Hash32{}) || c.ValidateStateCheckpoint == nil ||
+		c.AuthorityFork == nil {
+		return fail("explicit activation, retained collateral, historical authority fork, and authenticated replay checkpoint required")
 	}
 	if c.InclusionHeight <= first.Height {
 		return fail("offense must precede inclusion")
@@ -190,10 +191,8 @@ func VerifySlashBlockProof(p SlashBlockProof, c SlashBlockContext) (VerifiedSlas
 	if !member {
 		return fail("validator absent from historical committee")
 	}
-	if c.AuthorityFork != nil {
-		if err := c.AuthorityFork.Validate(); err != nil || c.AuthorityFork.Genesis != c.Genesis {
-			return fail("invalid chain-bound historical authority fork")
-		}
+	if err := c.AuthorityFork.Validate(); err != nil || c.AuthorityFork.Genesis != c.Genesis {
+		return fail("invalid chain-bound historical authority fork")
 	}
 	parentAuthority := c.AuthorityFork.Authority(c.Parent.ValidatorPub, c.Parent.Height)
 	if !c.Parent.MatchesCanonicalIndexHash(c.ParentHash, parentAuthority) ||
